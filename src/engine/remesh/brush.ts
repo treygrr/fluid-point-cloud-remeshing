@@ -5,8 +5,7 @@
 // on no others: their squares come to meet corner to corner again.
 import type { Vec3 } from '../types'
 import { type Cloud, type RunContext } from './contract'
-import { G, tension } from './bonds'
-import { moveSphere, type Fluid, type Holds } from './tension'
+import { T, moveSphere, tension, type Fluid } from './tension'
 
 export const B = {
   RELAX_ROUNDS: 2,       // rounds of surface tension per event of a Relax stroke
@@ -54,37 +53,37 @@ export function drag(ctx: RunContext, cloud: Cloud, held: Grab, delta: Vec3, str
 
 /** Surface tension on the spheres under the brush only. */
 export function relax(
-  ctx: RunContext, cloud: Cloud, holds: Holds, fluid: Fluid, point: Vec3, normal: Vec3, radius: number, strength: number,
+  ctx: RunContext, cloud: Cloud, fluid: Fluid, point: Vec3, normal: Vec3, radius: number, strength: number,
 ): void {
   const awake = new Uint8Array(cloud.count)
   under(cloud, point, normal, radius, row => { awake[row] = 1 })
-  settle(ctx, cloud, holds, fluid, awake, B.RELAX_ROUNDS, G.STEP * strength)
+  settle(ctx, cloud, fluid, awake, B.RELAX_ROUNDS, T.STEP * strength)
 }
 
 /** One pass of Relax over the whole film: what the Relax brush does at its whole strength, on every sphere at once.
  *  Returns the furthest that a sphere moved, in sides of its square. */
-export function relaxPass(ctx: RunContext, cloud: Cloud, holds: Holds, fluid: Fluid): number {
+export function relaxPass(ctx: RunContext, cloud: Cloud, fluid: Fluid): number {
   let furthest = 0
-  for (let round = 0; round < B.RELAX_ROUNDS; round++) furthest = Math.max(furthest, tension(ctx, cloud, holds, fluid))
+  for (let round = 0; round < B.RELAX_ROUNDS; round++) furthest = Math.max(furthest, tension(ctx, cloud, fluid))
   return furthest
 }
 
 /** The film around a Move stroke follows it: surface tension on the spheres near the brush that the stroke does not
  *  hold firmly. Those it holds firmly stay where the brush put them, and the others set against them. */
 export function follow(
-  ctx: RunContext, cloud: Cloud, holds: Holds, fluid: Fluid, held: Grab, point: Vec3, normal: Vec3, radius: number,
+  ctx: RunContext, cloud: Cloud, fluid: Fluid, held: Grab, point: Vec3, normal: Vec3, radius: number,
   rounds: number,
 ): void {
   if (rounds < 1) return
   const { count } = cloud, awake = new Uint8Array(count)
   under(cloud, point, normal, B.AROUND * radius, row => { awake[row] = 1 })
   for (let k = 0; k < held.rows.length; k++) if (held.weights[k] >= B.FIRM) awake[held.rows[k]] = 0
-  settle(ctx, cloud, holds, fluid, awake, rounds, G.STEP)
+  settle(ctx, cloud, fluid, awake, rounds, T.STEP)
 }
 
 /** Rounds of surface tension on the spheres marked awake, and on no others. */
-function settle(ctx: RunContext, cloud: Cloud, holds: Holds, fluid: Fluid, awake: Uint8Array, rounds: number, step: number): void {
-  for (let round = 0; round < rounds; round++) tension(ctx, cloud, holds, fluid, awake, step)
+function settle(ctx: RunContext, cloud: Cloud, fluid: Fluid, awake: Uint8Array, rounds: number, step: number): void {
+  for (let round = 0; round < rounds; round++) tension(ctx, cloud, fluid, awake, step)
 }
 
 /** The cloud as a stroke found it: what a stroke can change. */

@@ -18,19 +18,29 @@ export interface Places {
   link: Int32Array
   /** Four per place: which side of that place this one is on. */
   back: Uint8Array
+  /** Four per place: 1 where a hard line of the model, or its end, lies between it and what is on that side. */
+  hard: Uint8Array
+  /** Four per place, the corners of its square: the corner between side k and side k + 1. Squares that meet in a
+   *  corner of the lattice share a knot. */
+  knot: Int32Array
+  knots: number
+  knotAt: Float64Array          // xyz per knot, on the plan mesh
+  onLine: Uint8Array            // per knot: 1 = it lies on a hard line of the model or at its end
   /** Sides whose place did not have this one on its side in turn: the grid is turned over near there. */
   torn: number
 }
 
 const NEAR = 1e-7
 const DU = [1, 0, -1, 0], DV = [0, 1, 0, -1]
+const CU = [0.5, -0.5, -0.5, 0.5], CV = [0.5, 0.5, -0.5, -0.5]
 
-export function placesOf(m: PlanMesh, grid: PlanGrid): Places {
+/** `lines`: per corner of the plan mesh, 1 if the edge that it faces is a hard line of the model. */
+export function placesOf(m: PlanMesh, grid: PlanGrid, lines: Uint8Array | null = null): Places {
   const { T, tv, op, pos, normal } = m, { uv, spin, step, side } = grid
   // ---- The middles that lie in each triangle. One that lies on an edge is found in both triangles, and is one place.
   const inside: { place: number; x: number; y: number; turn: number }[][] = new Array(T)
   const px: number[] = [], nx: number[] = [], ax: number[] = [], sz: number[] = [], at: number[] = [], lx: number[] = []
-  const shared = new Map<string, number[]>(), cell = 1e-3 * m.edge
+  const onLine: number[] = [], shared = new Map<string, number[]>(), cell = 1e-3 * m.edge
   const du = new Float64Array(3), dv = new Float64Array(3)
   /** The way u and v rise in triangle t. False if the triangle is turned over or has no size. */
   const axesOf = (t: number): boolean => {
@@ -85,37 +95,39 @@ export function placesOf(m: PlanMesh, grid: PlanGrid): Places {
 
   // ---- What is on the sides.
   const count = sz.length, link = new Int32Array(count * 4).fill(-1), back = new Uint8Array(count * 4)
-  const found = new Int32Array(count * 4).fill(-1), side0 = new Uint8Array(count * 4)
-  for (let i = 0; i < count; i++) for (let s = 0; s < 4; s++) {
-    let t = at[i], x = lx[i * 2], y = lx[i * 2 + 1], qx = x + DU[s], qy = y + DV[s], turned = 0, from = -1
+  const found = new Int32Array(count * 4).fill(-1), side0 = new Uint8Array(count * 4), hard = new Uint8Array(count * 4)
+  // Where a walk ended: the triangle, the place on it, and how the numbers there are turned against those it began in.
+  let endT = -1, endX = 0, endY = 0, endTurn = 0, crossed = false
+  /** Follows the line from the middle of place i to (dx, dy) from it. 1: it got there; -2: the model ends before; -1: lost.
+   *  With `middle` it ends at the middle of a place, and otherwise where the lattice point lies in a triangle. */
+  const walk = (i: number, dx: number, dy: number, middle: boolean): number => {
+    let t = at[i], x = lx[i * 2], y = lx[i * 2 + 1], qx = x + dx, qy = y + dy, turned = 0, from = -1
+    crossed = false
     for (let guard = 0; guard < 4000; guard++) {
-      const here = inside[t]
-      if (here) {
-        const hit = here.find(p => Math.abs(p.x - qx) < 1e-5 && Math.abs(p.y - qy) < 1e-5)
-        if (hit) {
-          found[i * 4 + s] = hit.place
-          // In the numbers of this triangle the way goes to side s - turned; the side it comes in by is the one opposite.
-          side0[i * 4 + s] = (((s - turned + 2 - hit.turn) % 4) + 8) % 4
-          break
+      const o = t * 6
+      let there = false
+      if (middle) there = inside[t] !== undefined && inside[t].some(p => Math.abs(p.x - qx) < 1e-5 && Math.abs(p.y - qy) < 1e-5)
+      else {
+        const u0 = uv[o], v0 = uv[o + 1], u1 = uv[o + 2] - u0, v1 = uv[o + 3] - v0, u2 = uv[o + 4] - u0, v2 = uv[o + 5] - v0, d = u1 * v2 - u2 * v1
+        if (d > 1e-12) {
+          const w1 = ((qx - u0) * v2 - u2 * (qy - v0)) / d, w2 = (u1 * (qy - v0) - (qx - u0) * v1) / d
+          there = w1 > -1e-6 && w2 > -1e-6 && w1 + w2 < 1 + 1e-6
         }
       }
+      if (there) { endT = t; endX = qx; endY = qy; endTurn = turned; return 1 }
       // Where the line leaves the triangle.
-      const o = t * 6
       let out = -1
+      const h = (c: number): number => (qx - x) * (uv[c * 2 + 1] - y) - (qy - y) * (uv[c * 2] - x)
       if (from < 0) {
-        for (let k = 0; k < 3; k++) {
-          const a = o + ((k + 1) % 3) * 2, b = o + ((k + 2) % 3) * 2
-          const ha = (qx - x) * (uv[a + 1] - y) - (qy - y) * (uv[a] - x), hb = (qx - x) * (uv[b + 1] - y) - (qy - y) * (uv[b] - x)
-          if (ha <= 0 && hb > 0) { out = t * 3 + k; break }
-        }
+        for (let k = 0; k < 3 && out < 0; k++) if (h(t * 3 + ((k + 1) % 3)) <= 0 && h(t * 3 + ((k + 2) % 3)) > 0) out = t * 3 + k
       } else {
         const a = next3(from), b = prev3(from)
-        const h = (c: number): number => (qx - x) * (uv[c * 2 + 1] - y) - (qy - y) * (uv[c * 2] - x)
         out = (h(from) > 0) === (h(a) > 0) ? a : b
       }
-      if (out < 0) break
+      if (out < 0) return -1
+      if (lines && lines[out]) crossed = true
       const beyond = op[out]
-      if (beyond < 0) { found[i * 4 + s] = -2; break }
+      if (beyond < 0) { endT = t; return -2 }
       // beyond = turned(here - step, -spin)
       const k = (4 - spin[out]) & 3, sx = step[out * 2], sy = step[out * 2 + 1]
       const turn = (a: number, b: number): [number, number] => k === 0 ? [a, b] : k === 1 ? [-b, a] : k === 2 ? [-a, -b] : [b, -a]
@@ -124,6 +136,16 @@ export function placesOf(m: PlanMesh, grid: PlanGrid): Places {
       from = beyond
       t = (beyond / 3) | 0
     }
+    return -1
+  }
+  for (let i = 0; i < count; i++) for (let s = 0; s < 4; s++) {
+    const end = walk(i, DU[s], DV[s], true)
+    if (crossed || end === -2) hard[i * 4 + s] = 1
+    if (end < 0) { found[i * 4 + s] = end; continue }
+    const there = inside[endT].find(p => Math.abs(p.x - endX) < 1e-5 && Math.abs(p.y - endY) < 1e-5)!
+    found[i * 4 + s] = there.place
+    // In the numbers of that triangle the way goes to side s - turned; the side it comes in by is the one opposite.
+    side0[i * 4 + s] = (((s - endTurn + 2 - there.turn) % 4) + 8) % 4
   }
   let torn = 0
   for (let a = 0; a < count * 4; a++) {
@@ -131,8 +153,49 @@ export function placesOf(m: PlanMesh, grid: PlanGrid): Places {
     if (j === -2) { link[a] = -2; continue }
     if (j >= 0 && found[j * 4 + side0[a]] === a >> 2 && side0[j * 4 + side0[a]] === (a & 3)) { link[a] = j; back[a] = side0[a] } else torn++
   }
+
+  // ---- The knots: the squares around a corner share one. Around it from square to square, across the side that the
+  // corner begins, until the first one comes again or nothing is on a side; then the other way around.
+  const knot = new Int32Array(count * 4).fill(-1), knotAt: number[] = []
+  let knots = 0
+  for (let first = 0; first < count * 4; first++) {
+    if (knot[first] >= 0) continue
+    let b = first >> 2, c = first & 3, closed = false, sum = [0, 0, 0], n = 0, rim = false
+    const give = (): void => {
+      knot[b * 4 + c] = knots
+      if (hard[b * 4 + c] || hard[b * 4 + ((c + 1) & 3)]) rim = true
+      if (walk(b, CU[c], CV[c], false) === 1) {
+        const o = endT * 6, u0 = uv[o], v0 = uv[o + 1], u1 = uv[o + 2] - u0, v1 = uv[o + 3] - v0, u2 = uv[o + 4] - u0, v2 = uv[o + 5] - v0, d = u1 * v2 - u2 * v1
+        const w1 = ((endX - u0) * v2 - u2 * (endY - v0)) / d, w2 = (u1 * (endY - v0) - (endX - u0) * v1) / d, w0 = 1 - w1 - w2
+        for (let k = 0; k < 3; k++) sum[k] += w0 * pos[tv[endT * 3] * 3 + k] + w1 * pos[tv[endT * 3 + 1] * 3 + k] + w2 * pos[tv[endT * 3 + 2] * 3 + k]
+        n++
+      }
+    }
+    for (;;) {
+      give()
+      const j = link[b * 4 + c]
+      if (j < 0) break
+      c = (back[b * 4 + c] + 3) & 3; b = j
+      if (b * 4 + c === first) { closed = true; break }
+      if (knot[b * 4 + c] >= 0) break
+    }
+    if (!closed) {
+      b = first >> 2; c = first & 3
+      for (;;) {
+        const s = (c + 1) & 3, j = link[b * 4 + s]
+        if (j < 0) break
+        c = back[b * 4 + s]; b = j
+        if (knot[b * 4 + c] >= 0) break
+        give()
+      }
+    }
+    if (n === 0) { sum = [px[(first >> 2) * 3], px[(first >> 2) * 3 + 1], px[(first >> 2) * 3 + 2]]; n = 1 }
+    knotAt.push(sum[0] / n, sum[1] / n, sum[2] / n)
+    onLine.push(rim ? 1 : 0)
+    knots++
+  }
   return {
     count, positions: Float64Array.from(px), normals: Float64Array.from(nx), axes: Float64Array.from(ax),
-    sizes: Float64Array.from(sz), link, back, torn,
+    sizes: Float64Array.from(sz), link, back, hard, knot, knots, knotAt: Float64Array.from(knotAt), onLine: Uint8Array.from(onLine), torn,
   }
 }

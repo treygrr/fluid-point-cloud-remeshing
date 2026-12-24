@@ -6,7 +6,6 @@ import type { Params } from '../types'
 import { buildCandidates } from './candidates'
 import { K, pointsFor, type Candidates, type FieldSurface, type Lines, type RunContext } from './contract'
 import { buildCross } from './cross'
-import { evenFields } from './even'
 import { buildLines } from './lines'
 import { buildRank } from './rank'
 import { buildSizing } from './sizing'
@@ -25,8 +24,8 @@ export function newCache(): ContextCache {
 
 /** Makes what is missing or stale, yielding the name of the stage before each part: the field ('Reading the Surface');
  *  the candidates and the lines ('Finding Long Gaps', made again when fillGaps or gapLength changed); the rank
- *  ('Ordering the Vertices'); the cross field ('Laying Directions'); the spacing, and both fields at the size of the
- *  squares ('Evening the Fields', always). A new source empties the cache. A part that the cache holds gives no stage. */
+ *  ('Ordering the Vertices'); the cross field ('Laying Directions'); and the spacing, always, without a stage of its
+ *  own. A new source empties the cache. A part that the cache holds gives no stage. */
 export function* prepareContext(source: PreparedSource, params: Params, cache: ContextCache): Generator<string, RunContext> {
   if (cache.source !== source) Object.assign(cache, newCache(), { source })
   if (!cache.field) {
@@ -55,18 +54,13 @@ export function* prepareContext(source: PreparedSource, params: Params, cache: C
     cache.cross = buildCross(source, field, lines)
   }
 
-  // At the size of the squares of this run: made again for every density.
-  yield 'Evening the Fields'
   const targetCount = pointsFor(candidates.count, params.density)
-  const evened = evenFields(source, field, candidates, cache.rank, lines, cache.cross,
-    buildSizing(source, field, candidates, params.density), targetCount)
-
   return {
     source, params,
     percentOfD: source.diagonal / 100, percentOfS: source.area / 100,
     targetCount,
-    field, candidates, rank: cache.rank, lines, cross: evened.cross,
-    sizing: evened.sizing,
+    field, candidates, rank: cache.rank, lines, cross: cache.cross,
+    sizing: buildSizing(source, field, candidates, params.density),
   }
 }
 

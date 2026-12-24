@@ -4,17 +4,19 @@
 // on is in remesh/contract.ts.
 import { ZERO_STATS } from './defaults'
 import { exportResultObj } from './io/obj'
-import { Growth, anchorsOf, linksOf } from './remesh/bonds'
+import { Growth } from './remesh/bonds'
 import { B, drag, follow, grab, keep, relax, relaxPass, restore, save, type Grab, type Saved } from './remesh/brush'
 import { newCache, prepareContext } from './remesh/context'
 import { Cloud, toSnapshot, type RunContext } from './remesh/contract'
 import { measureQuads } from './remesh/measure'
-import { rebuild, weld } from './remesh/rebuild'
+import { buildPlan } from './remesh/plan'
+import { rebuild } from './remesh/rebuild'
 import { seed } from './remesh/seed'
-import { Fluid, buildHolds, type Film, type Holds } from './remesh/tension'
+import { Fluid, filmOf, linksOf, type Film } from './remesh/tension'
 import { prepareSource, type PreparedSource } from './source'
 import type { BrushTool, RunEvent, Session, Snapshot, Stats } from './types'
 
+const PLANNING = 'Planning the Squares'
 const SIMULATING = 'Simulating Surface Tension'
 const RELAXING = 'Relaxing the Film'
 
@@ -22,7 +24,7 @@ const RELAXING = 'Relaxing the Film'
  *  of a progress event goes. A stage that the session still holds from an earlier run is not reported. */
 export const STAGES: readonly (readonly [string, number])[] = [
   ['Reading the Surface', 0], ['Finding Long Gaps', 0.03], ['Ordering the Vertices', 0.06], ['Laying Directions', 0.08],
-  ['Evening the Fields', 0.1], [SIMULATING, 0.12], [RELAXING, 0.9],
+  [PLANNING, 0.1], [SIMULATING, 0.6], [RELAXING, 0.9],
 ]
 
 /** Between two snapshots of the rounds at least this many ms pass: a page draws no more often. */
@@ -38,17 +40,9 @@ function dress(mesh: Snapshot, cloud: Cloud, film: Film, fluid: Fluid): number {
   return cloud.count ? links.whole / cloud.count : 0
 }
 
-/** By how much the sides of all squares are to be multiplied for `spheres` of them to cover the model. */
-function squareScale(ctx: RunContext, spheres: number): number {
-  const areas = ctx.field.vertexAreas, spacing = ctx.sizing.spacing
-  let squares = 0
-  for (let v = 0; v < areas.length; v++) if (spacing[v] > 0) squares += areas[v] / (spacing[v] * spacing[v])
-  return spheres > 0 && squares > 0 ? Math.sqrt(squares / spheres) : 1
-}
-
 /** A film at rest, and what it was simulated with: what the rebuild starts from. */
 interface Settled {
-  ctx: RunContext; cloud: Cloud; holds: Holds; film: Film; fluid: Fluid
+  ctx: RunContext; cloud: Cloud; film: Film; fluid: Fluid
   /** The strokes that can be taken back and done again, and the stroke that is being made. */
   undo: Saved[]; redo: Saved[]
   stroke: { tool: BrushTool; radius: number; strength: number; held: Grab | null } | null
@@ -105,16 +99,10 @@ export function createSession(): Session {
 
       const cloud = new Cloud()
       timed('msFields', () => seed(ctx, cloud))
-      // The film covers the model with squares side by side. Their size is set so that there are about as many of
-      // them as spheres were asked for: the model's area, counted in squares of the size that each place asks for.
-      const scale = squareScale(ctx, cloud.count)
-      cloud.scale = scale
-      for (let i = 0; i < cloud.count; i++) cloud.sizes[i] *= scale
-      const holds = timed('msFields', () => buildHolds(ctx, scale))
       const fluid = new Fluid(cloud.count)
       if (source === model) settled = null
 
-      let pass = 0, restMove = 0, relaxed = 0
+      let pass = 0, restMove = 0, relaxed = 0, holds = 0
       const snapshot = (final: boolean, stopped: Stats['stopped'], film: Film | null = null): RunEvent => {
         const { candidates } = ctx, { count, positions: p, starts: s, sizes } = cloud
         let travel = 0
@@ -128,7 +116,7 @@ export function createSession(): Session {
           ...ZERO_STATS,
           spheres: count, loose: fluid.loose, rounds: pass, ms: performance.now() - began, stopped,
           candidates: candidates.count, filled: candidates.filled, typicalEdge: candidates.typicalEdge / ctx.percentOfD,
-          holds: holds.count, restMove: restMove * 100, travelMean: count ? travel / count : 0,
+          holds, restMove: restMove * 100, travelMean: count ? travel / count : 0,
           added: fluid.added, dropped: fluid.dropped, relaxed, connected, ...times,
         }
         if (source === model) result = { fluid: mesh, mesh: null, stats }
@@ -141,7 +129,18 @@ export function createSession(): Session {
       yield snapshot(false, 'settled')
       let shown = performance.now()
 
-      const growth = new Growth(ctx, cloud, holds, fluid)
+      // Where every sphere will go, and what will be on its sides, for the whole model at once.
+      const planning = timed('msFields', () => buildPlan(ctx, PLANNING))
+      let planned = planning.next(), steps = 0
+      while (!planned.done) {
+        yield progress(planned.value, steps++ / 3)
+        if (cancelled()) { yield snapshot(true, 'cancelled'); return }
+        planned = timed('msFields', () => planning.next())
+      }
+      const plan = planned.value
+      for (let k = 0; k < plan.knots; k++) if (!Number.isNaN(plan.held[k * 3])) holds++
+
+      const growth = new Growth(ctx, cloud, plan, fluid)
       for (;;) {
         yield progress(SIMULATING, growth.fraction)
         if (cancelled()) { yield snapshot(true, 'cancelled'); return }
@@ -159,42 +158,44 @@ export function createSession(): Session {
       while (relaxed < passes) {
         yield progress(RELAXING, relaxed / passes)
         if (cancelled()) { yield snapshot(true, 'cancelled'); return }
-        restMove = timed('msFluid', () => relaxPass(ctx, cloud, holds, fluid))
+        restMove = timed('msFluid', () => relaxPass(ctx, cloud, fluid))
         relaxed++
         if (performance.now() - shown >= SNAPSHOT_EVERY) {
           yield snapshot(false, 'settled')
           shown = performance.now()
         }
       }
-      const film = timed('msFluid', () => anchorsOf(ctx, cloud, holds, fluid))
-      if (source === model) settled = { ctx, cloud, holds, film, fluid, undo: [], redo: [], stroke: null }
+      const film = timed('msFluid', () => filmOf(ctx, cloud, fluid))
+      if (source === model) settled = { ctx, cloud, film, fluid, undo: [], redo: [], stroke: null }
       yield progress(RELAXING, 1)
       yield snapshot(true, 'settled', film)
     },
 
     async rebuild() {
       if (!settled || !result) throw new Error('There is no fluid at rest to rebuild from. Run the simulation first.')
-      const { ctx, cloud, holds, film } = settled, from = result
+      const { ctx, cloud, film, fluid } = settled, from = result
       const began = performance.now()
-      const welded = weld(ctx, cloud, holds, film)
-      const steps = rebuild(ctx, welded)
+      const steps = rebuild(ctx, cloud, fluid, film)
       let step = steps.next()
       while (!step.done) step = steps.next()
-      const mesh = step.value.mesh
+      const { mesh, corner, direct } = step.value
 
       // The squares that are a face of the mesh as they are: the same four vertices.
-      const faces = new Set<string>(), key = (a: number, b: number, c: number, d: number): string =>
-        [a, b, c, d].sort((x, y) => x - y).join(',')
-      for (let q = 0; q + 3 < mesh.quads.length; q += 4) faces.add(key(mesh.quads[q], mesh.quads[q + 1], mesh.quads[q + 2], mesh.quads[q + 3]))
-      let whole = 0
-      for (let i = 0; i < cloud.count; i++) {
-        const c = welded.corner
-        if (faces.has(key(c[i * 4], c[i * 4 + 1], c[i * 4 + 2], c[i * 4 + 3]))) whole++
+      let whole = direct ? cloud.count : 0
+      if (!direct) {
+        const faces = new Set<string>(), key = (a: number, b: number, c: number, d: number): string =>
+          [a, b, c, d].sort((x, y) => x - y).join(',')
+        for (let q = 0; q + 3 < mesh.quads.length; q += 4) faces.add(key(mesh.quads[q], mesh.quads[q + 1], mesh.quads[q + 2], mesh.quads[q + 3]))
+        for (let i = 0; i < cloud.count; i++) if (faces.has(key(corner[i * 4], corner[i * 4 + 1], corner[i * 4 + 2], corner[i * 4 + 3]))) whole++
       }
-      const anchors = cloud.count * 4
+      // The anchors that lie with three others, or are held.
+      const together = new Uint16Array(film.knots), anchors = cloud.count * 4
+      for (let a = 0; a < anchors; a++) together[corner[a]]++
+      let bonded = 0
+      for (let a = 0; a < anchors; a++) if (together[corner[a]] >= 4 || film.held[corner[a]]) bonded++
       const stats: Stats = {
         ...from.stats,
-        bonded: anchors ? (welded.bonds[3] + welded.bonds[5]) / anchors : 0,
+        bonded: anchors ? bonded / anchors : 0,
         whole: cloud.count ? whole / cloud.count : 0,
         ...measureQuads(ctx, mesh),
         msRebuild: performance.now() - began,
@@ -205,25 +206,25 @@ export function createSession(): Session {
 
     brush(event) {
       if (!settled || !result) throw new Error('There is no fluid at rest to brush. Run the simulation first.')
-      const s = settled, { ctx, cloud, holds } = s
+      const s = settled, { ctx, cloud } = s
       if (event.phase === 'begin') {
         keep(s.undo, save(cloud))
         s.redo.length = 0
         const { tool, radius, strength } = event
         s.stroke = { tool, radius, strength, held: tool === 'move' ? grab(cloud, event.point, event.normal, radius) : null }
-        if (tool === 'relax') relax(ctx, cloud, holds, s.fluid, event.point, event.normal, radius, strength)
+        if (tool === 'relax') relax(ctx, cloud, s.fluid, event.point, event.normal, radius, strength)
       } else if (event.phase === 'drag' && s.stroke) {
         const { tool, radius, strength, held } = s.stroke
         if (tool === 'move' && held) {
           drag(ctx, cloud, held, event.delta, strength)
-          follow(ctx, cloud, holds, s.fluid, held, event.point, event.normal, radius, B.FOLLOW_ROUNDS)
+          follow(ctx, cloud, s.fluid, held, event.point, event.normal, radius, B.FOLLOW_ROUNDS)
         }
-        if (tool === 'relax') relax(ctx, cloud, holds, s.fluid, event.point, event.normal, radius, strength)
+        if (tool === 'relax') relax(ctx, cloud, s.fluid, event.point, event.normal, radius, strength)
       } else if (event.phase === 'end') {
         const { tool, radius, held } = s.stroke ?? { tool: 'relax', radius: 0, held: null }
-        if (tool === 'move' && held) follow(ctx, cloud, holds, s.fluid, held, event.point, event.normal, radius, B.SETTLE_ROUNDS)
+        if (tool === 'move' && held) follow(ctx, cloud, s.fluid, held, event.point, event.normal, radius, B.SETTLE_ROUNDS)
         s.stroke = null
-        s.film = anchorsOf(ctx, cloud, holds, s.fluid)
+        s.film = filmOf(ctx, cloud, s.fluid)
       }
       const mesh = toSnapshot(cloud)
       if (event.phase !== 'end') {
@@ -237,14 +238,14 @@ export function createSession(): Session {
 
     history(step) {
       if (!settled || !result) throw new Error('There is no fluid at rest. Run the simulation first.')
-      const s = settled, { ctx, cloud, holds } = s
+      const s = settled, { ctx, cloud } = s
       const from = step < 0 ? s.undo : s.redo, to = step < 0 ? s.redo : s.undo
       const saved = from.pop()
       if (saved) {
         to.push(save(cloud))
         restore(cloud, saved)
         s.stroke = null
-        s.film = anchorsOf(ctx, cloud, holds, s.fluid)
+        s.film = filmOf(ctx, cloud, s.fluid)
       }
       const mesh = toSnapshot(cloud)
       const connected = dress(mesh, cloud, s.film, s.fluid)

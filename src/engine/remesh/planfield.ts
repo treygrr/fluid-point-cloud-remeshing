@@ -292,12 +292,13 @@ export function planField(m: PlanMesh, guide: Float64Array, side: number, firm: 
   if (taken > 0) {
     const rhs = new Float64Array(T), x = theta.slice(), r = new Float64Array(T), p = new Float64Array(T), q = new Float64Array(T)
     for (let c = 0; c < T * 3; c++) if (op[c] >= 0) rhs[(c / 3) | 0] += across[c] + turn[c] * HALF
-    for (let t = 0; t < T; t++) rhs[t] += PF.HOLD * theta[t]
+    const hold = new Float64Array(T)
+    for (let t = 0; t < T; t++) { hold[t] = PF.HOLD + (firm ? firm[t] : 0); rhs[t] += hold[t] * theta[t] }
     const apply = (v: Float64Array, out: Float64Array): void => {
       for (let f = 0; f < T; f++) {
         let sum = 0
         for (let k = 0; k < 3; k++) { const o = op[f * 3 + k]; if (o >= 0) sum += v[(o / 3) | 0] }
-        out[f] = (deg[f] + PF.HOLD) * v[f] - sum
+        out[f] = (deg[f] + hold[f]) * v[f] - sum
       }
     }
     apply(x, q)
