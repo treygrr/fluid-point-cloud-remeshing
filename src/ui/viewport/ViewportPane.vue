@@ -5,6 +5,8 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import type { Snapshot } from '../../engine/types'
 import { count } from '../format'
+import ViewMenu from '../panels/ViewMenu.vue'
+import { useSeamStore } from '../seams'
 import { useAppStore, useViewStore } from '../store'
 import { activateTool, activeTool, modifiersOf, toolForShortcut } from '../tools/registry'
 import type { ToolContext, ToolPointer } from '../tools/registry'
@@ -12,6 +14,7 @@ import { Viewport } from './Viewport'
 import type { SurfaceHit } from './Viewport'
 
 const store = useAppStore()
+const seams = useSeamStore()
 const view = useViewStore()
 const host = ref<HTMLElement | null>(null)
 const viewport = shallowRef<Viewport | null>(null)
@@ -80,8 +83,10 @@ function onLeave(): void {
 /** The ring of the brush: on the model under the pointer, while a brush is selected. With symmetry on there is one
  *  at every mirror image of that place too. */
 function showRing(hit: SurfaceHit | null): void {
+  const flow = seams.tool?.id === 'flow'           // its ring is as wide as it reaches
   viewport.value?.setBrush(
-    store.tool && hit ? { point: hit.point, normal: hit.normal } : null, store.brush.radius, store.mirror,
+    (store.tool || flow) && hit ? { point: hit.point, normal: hit.normal } : null, flow ? seams.reach : store.brush.radius,
+    store.mirror,
   )
 }
 function showRingAtPointer(): void {
@@ -98,7 +103,7 @@ watch(activeTool, (tool, before) => {
   tool.onActivate?.(c)
   showRingAtPointer()
 }, { flush: 'sync' })
-watch(() => [store.brush.radius, store.mirror], showRingAtPointer)
+watch(() => [store.brush.radius, seams.reach, store.mirror], showRingAtPointer)
 
 function useTool(): void {
   const tool = activeTool.value
@@ -126,6 +131,12 @@ function onKey(event: KeyboardEvent): void {
   if (key === 'escape') {
     if (pressedId !== null) cancelPress()
     else activateTool('orbit')
+    return
+  }
+  const c = context()
+  if (c && activeTool.value.onKey?.(key, c)) {
+    event.preventDefault()
+    if (lastMove && pressedId === null) activeTool.value.onMove?.(pointerOf(lastMove, c.viewport), c)
     return
   }
   const tool = toolForShortcut(key)
@@ -168,26 +179,35 @@ function showView(): void {
 }
 /** The planes of the mirrors, while there is something in the hand that they mirror: a brush, or the point edit. */
 function showMirror(): void {
-  viewport.value?.setMirror(store.tool || store.pointMode ? store.mirror : null)
+  viewport.value?.setMirror(store.tool || store.pointMode || seams.tool ? store.mirror : null)
 }
-/** The point edit: a dot on every vertex that can be selected, while it is on. */
-function showVertices(): void {
-  viewport.value?.setVertices(store.pointMode ? store.vertices : null)
+/** The seams and flows, with the one in the hand, and the handles of the loop that is being changed. */
+function showLines(): void {
+  viewport.value?.setLines(seams.shown, seams.handles)
 }
-/** The vertices with a value set on them, of the kind that is shown. */
+/** The point edit: while it is on its marks are drawn, and the cubes that it selects. */
+function showPointMode(): void {
+  viewport.value?.setPointMode(store.pointMode)
+}
+/** The points with a value set on them, of the kind that is shown, each on its square. */
 function showPointMarks(): void {
-  viewport.value?.setPointMarks(store.pointKind, store.pointMarks)
+  viewport.value?.setPointMarks(store.paintKind ?? store.pointKind, store.pointMarks)
 }
+/** The square under the pointer, the selected one and its mirror images, where they are in the snapshot shown. */
 function showPointRings(): void {
-  const on = store.pointMode
-  viewport.value?.setPointRings(on ? store.pointHover : null, on ? store.point : null, on ? store.pointMirrored : [])
+  const { hover, selected, mirrored } = store.pointShown
+  viewport.value?.setPointRings(hover, selected, mirrored)
 }
 
 watch(() => store.sourceMesh, () => { cancelPress(); showSource(); showMirror() })
-watch(() => [store.mirror, store.tool, store.pointMode], showMirror)
-watch(() => [store.vertices, store.pointMode], showVertices)
-watch(() => [store.pointMarks, store.pointKind], showPointMarks)
-watch(() => [store.pointHover, store.point, store.pointMirrored, store.pointMode], showPointRings)
+watch(() => [store.mirror, store.tool, store.pointMode, seams.tool], showMirror)
+watch(() => [seams.shown, seams.handles], showLines)
+watch(() => seams.tool, tool => { if (tool) view.settings.seams = true })
+watch(() => store.pointMode, showPointMode)
+watch(() => [store.pointMarks, store.paintKind], showPointMarks)
+// Who takes a brush or the point edit in the hand wants to see its paint: a switch that was left off goes on again.
+watch(() => store.paintKind, kind => { if (kind) view.settings.paint = true })
+watch(() => store.pointShown, showPointRings)
 watch(() => [store.snapshot, store.result], showResult)
 watch(() => store.paintSurface, showPaintSurface)
 watch(() => [store.paintValues, view.settings.paint], showPaint)
@@ -213,7 +233,7 @@ onMounted(() => {
   window.addEventListener('keyup', onModifier)
   useTool()
   showView(); showSource(); showResult(); showPaintSurface()
-  showMirror(); showVertices(); showPointMarks(); showPointRings()
+  showMirror(); showPointMode(); showPointMarks(); showPointRings(); showLines()
 })
 onBeforeUnmount(() => {
   host.value?.removeEventListener('pointerdown', onDown, { capture: true })
@@ -237,6 +257,11 @@ const statusText = computed(() => {
   }
   return ''
 })
+/** The button for both meshes at once: on when both are smooth. */
+const smooth = computed({
+  get: () => view.settings.smooth && view.settings.sourceSmooth,
+  set: on => { view.settings.smooth = view.settings.sourceSmooth = on },
+})
 const strip = computed(() => activeTool.value.settings !== undefined || activeTool.value.hint !== undefined)
 
 defineExpose({ viewport })
@@ -246,6 +271,12 @@ defineExpose({ viewport })
   <main class="pane">
     <div class="options">
       <span class="gap" />
+      <button
+        class="btn small" :class="{ on: smooth }" :aria-pressed="smooth" data-action="smooth"
+        title="Shades both meshes smooth; Show has a switch for each. Hard edges stay hard. It changes how they look, not the mesh."
+        @click="smooth = !smooth"
+      >Smooth Shading</button>
+      <ViewMenu />
       <button class="btn small" title="Show the whole model (Home)" :disabled="!store.source" @click="viewport?.frame()">
         Frame
       </button>
@@ -280,7 +311,7 @@ defineExpose({ viewport })
 <style scoped>
 .pane { display: grid; grid-template-rows: auto minmax(0, 1fr) 24px; min-width: 0; min-height: 0; }
 .options { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-height: 31px; padding: 3px 10px;
-  background: var(--panel); border-bottom: 1px solid var(--line); overflow: hidden; }
+  background: var(--panel); border-bottom: 1px solid var(--line); }
 .gap { flex: 1; }
 .stage { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
 .host { position: absolute; inset: 0; }

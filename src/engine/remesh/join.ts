@@ -5,7 +5,7 @@ import type { Join } from './contract'
 import { pair } from './pair'
 import { triangulate } from './triangulate'
 
-export const join: Join = function* (ctx, cloud) {
+export const join: Join = function* (ctx, cloud, prior) {
   const work = yield* triangulate(ctx, cloud)
-  return yield* pair(ctx, cloud, work)
+  return yield* pair(ctx, cloud, work, prior)
 }

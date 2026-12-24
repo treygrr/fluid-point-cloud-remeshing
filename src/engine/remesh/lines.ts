@@ -5,7 +5,7 @@
 import { Groups } from '../source/edges'
 import { K, type BuildLines } from './contract'
 
-export const buildLines: BuildLines = (source, candidates) => {
+export const buildLines: BuildLines = (source, candidates, dropped = null) => {
   const { edges, positions: p, faceNormals: n, vertexCount } = source
   const { edgeKind, gapTriangle } = candidates
   const ends = edges.vertices, count = edges.count
@@ -24,7 +24,7 @@ export const buildLines: BuildLines = (source, candidates) => {
       line = n[s * 3] * n[t * 3] + n[s * 3 + 1] * n[t * 3 + 1] + n[s * 3 + 2] * n[t * 3 + 2] < K.SHARP_COS
         || (gapTriangle[s] === 1) !== (gapTriangle[t] === 1)
     }
-    if (line) { edgeLine[e] = 1; lineEdges++ }
+    if (line && !dropped?.[e]) { edgeLine[e] = 1; lineEdges++ }
   }
 
   // Line edges that hang together but are short in all are noise, as a scan has it, and are dropped.

@@ -7,7 +7,8 @@ import { ZERO_STATS } from '../../engine/defaults'
 import type { PaintKind, SourceInfo, Stats, Stroke } from '../../engine/types'
 import { count, milliseconds, percent, ratio } from '../format'
 import {
-  BRUSHES, BRUSH_RADIUS, BRUSH_STRENGTH, MIRRORS, NO_BRUSH_LINE, POINT_LINES, POINT_MODE_LINE, TAKE_AWAY_KEYS, brushLine,
+  BRUSHES, BRUSH_RADIUS, BRUSH_STRENGTH, MIRRORS, MIRROR_CLOUD_HELP, NO_BRUSH_LINE, POINT_LINES, POINT_MODE_LINE,
+  TAKE_AWAY_KEYS, brushLine,
   brushOf, setCounts, strokeCounts,
 } from '../panels/brushes'
 import { NONE, meshStats, modelLines, resultSections } from '../panels/results'
@@ -49,23 +50,25 @@ const warned = (sections: ResultSection[]): string[] =>
   sections.flatMap(s => s.lines.filter(l => l.warn).map(l => l.label))
 
 describe('the brush panel', () => {
-  it('has the three brushes, each in its colour and with its key', () => {
-    expect(BRUSHES.map(b => [b.kind, b.label, b.color, b.key])).toEqual([
-      ['density', 'Density', '#35c46a', 'd'],
+  it('has the brushes, two of them for density, each in its colour and with its key', () => {
+    expect(BRUSHES.map(b => [b.id, b.label, b.color, b.key])).toEqual([
+      ['density', 'Higher Density', '#35c46a', 'd'],
+      ['density-lower', 'Lower Density', '#ff5470', 's'],
+      ['merge', 'Merge Points', '#ffd23f', 'g'],
       ['magnetism', 'Magnetism', '#4aa3ff', 'm'],
       ['direction', 'Direction', '#c77dff', 'f'],
     ])
-    for (const brush of BRUSHES) expect(brushOf(brush.kind)).toBe(brush)
+    for (const brush of BRUSHES) expect(brushOf(brush.id)).toBe(brush)
     expect(brushOf(null)).toBeNull()
   })
 
   it('is the brush of the bar, of the store and of the paint on the model: one name, key, colour and set of limits', () => {
-    expect(Object.keys(TOOL_BRUSHES)).toEqual(BRUSHES.map(b => b.kind))
+    expect(Object.keys(TOOL_BRUSHES)).toEqual(BRUSHES.map(b => b.id))
     for (const brush of BRUSHES) {
-      const tool = TOOL_BRUSHES[brush.kind]
+      const tool = TOOL_BRUSHES[brush.id]
       expect([tool.kind, tool.label, tool.shortcut, tool.colour]).toEqual([brush.kind, brush.label, brush.key, brush.color])
-      // The paint where the brush added is in the colour of its button.
-      expect(`#${PAINT_COLOURS[brush.kind].added.toString(16).padStart(6, '0')}`).toBe(brush.color)
+      // The paint that a brush lays is in the colour of its button.
+      expect(`#${PAINT_COLOURS[brush.kind][tool.lowers ? 'taken' : 'added'].toString(16).padStart(6, '0')}`).toBe(brush.color)
     }
     for (const [control, limits] of [[BRUSH_RADIUS, BRUSH_LIMITS.radius], [BRUSH_STRENGTH, BRUSH_LIMITS.strength]] as const) {
       expect([control.min, control.max, control.initial]).toEqual([limits.min, limits.max, limits.default])
@@ -77,18 +80,18 @@ describe('the brush panel', () => {
   it('says in one line what the selected brush does, and how to take away', () => {
     expect(TAKE_AWAY_KEYS).toBe('Ctrl, Cmd or Alt')
     for (const brush of BRUSHES) {
-      const text = brushLine(brush.kind)
+      const text = brushLine(brush.id)
       expect(text, brush.kind).toBe(brush.line)
       expect(text, brush.kind).toContain(`Hold ${TAKE_AWAY_KEYS} to `)
       expect(text, brush.kind).not.toContain('\n')
       expect(text.length, brush.kind).toBeLessThanOrEqual(200)
     }
-    expect(brushLine('density')).toMatch(/^Adds points/)
-    expect(brushLine('density')).toContain('take points away')
+    expect(brushLine('density')).toMatch(/^Paints more points/)
+    expect(brushLine('density-lower')).toMatch(/^Paints fewer points/)
     expect(brushLine('direction')).toContain('rows run the way of the stroke')
     expect(brushLine('direction')).toContain('erase painted direction')
     const lines = new Set([...BRUSHES.map(b => b.line), NO_BRUSH_LINE])
-    expect(lines.size).toBe(4)
+    expect(lines.size).toBe(6)
   })
 
   it('says plainly that taking magnetism away erases', () => {
@@ -110,17 +113,17 @@ describe('the brush panel', () => {
 
   it('counts the strokes of each brush', () => {
     const stroke = (kind: PaintKind, id: string): Stroke => ({ id, kind, points: [0, 0, 0], radius: 4, amount: 0.5 })
-    expect(strokeCounts([])).toEqual({ density: 0, magnetism: 0, direction: 0 })
+    expect(strokeCounts([])).toEqual({ density: 0, 'density-lower': 0, merge: 0, magnetism: 0, direction: 0 })
     expect(strokeCounts([stroke('density', 'a'), stroke('direction', 'b'), stroke('density', 'c')]))
-      .toEqual({ density: 2, magnetism: 0, direction: 1 })
+      .toEqual({ density: 2, 'density-lower': 0, merge: 0, magnetism: 0, direction: 1 })
   })
 
   it('counts what is set on single vertices apart from the strokes', () => {
     const stroke = (kind: PaintKind, id: string, single = false): Stroke =>
       ({ id, kind, points: [0, 0, 0], radius: single ? 0 : 4, amount: 0.5, ...(single ? { single } : {}) })
     const all = [stroke('density', 'a'), stroke('density', 'b', true), stroke('magnetism', 'c', true), stroke('density', 'd', true)]
-    expect(strokeCounts(all)).toEqual({ density: 1, magnetism: 0, direction: 0 })
-    expect(setCounts(all)).toEqual({ density: 2, magnetism: 1, direction: 0 })
+    expect(strokeCounts(all)).toEqual({ density: 1, 'density-lower': 0, merge: 0, magnetism: 0, direction: 0 })
+    expect(setCounts(all)).toEqual({ density: 2, 'density-lower': 0, merge: 0, magnetism: 1, direction: 0 })
   })
 
   it('offers the radius on a slider that has room for the narrow brushes', () => {
@@ -138,9 +141,18 @@ describe('the brush panel', () => {
     expect(text).toContain('store.setSymmetry(')
   })
 
-  it('says with the point edit in the hand that a click selects a vertex', () => {
+  it('has a switch that makes the cloud itself symmetric, beside the mirrors', () => {
+    const text = readFileSync(fileURLToPath(new URL('../panels/BrushPanel.vue', import.meta.url)), 'utf8')
+    expect(text).toContain('data-symmetry="cloud"')
+    expect(text).toContain(':aria-pressed="store.mirrorCloud"')
+    expect(text).toContain('store.setMirrorCloud(!store.mirrorCloud)')
+    expect(MIRROR_CLOUD_HELP).toContain('cloud itself symmetric')
+    expect(MIRROR_CLOUD_HELP).toContain('mirror images')
+  })
+
+  it('says with the point edit in the hand that a click selects a point of the cloud', () => {
     expect(brushLine(null, true)).toBe(POINT_MODE_LINE)
-    expect(POINT_MODE_LINE).toContain('selects a vertex')
+    expect(POINT_MODE_LINE).toContain('selects a point of the cloud')
     expect(brushLine('density', true)).toBe(brushOf('density')!.line)
     expect(brushLine(null, false)).toBe(NO_BRUSH_LINE)
   })
@@ -149,13 +161,22 @@ describe('the brush panel', () => {
 describe('the point edit panel', () => {
   const text = readFileSync(fileURLToPath(new URL('../panels/PointPanel.vue', import.meta.url)), 'utf8')
 
-  it('says what each value means for the one vertex, in the words of the method', () => {
-    expect(POINT_LINES.off).toContain('one vertex')
-    expect(POINT_LINES.off).toContain('filled into a long gap')
-    expect(POINT_LINES.none).toContain('Click a vertex')
-    expect(POINT_LINES.density).toContain('a point always starts on this vertex')
-    expect(POINT_LINES.magnetism).toContain('A vertex without a point has nothing to hold')
+  it('says what each value means for the one point, in the words of the method', () => {
+    expect(POINT_LINES.off).toContain('one point of the cloud, a square on the model')
+    expect(POINT_LINES.none).toContain('Click a square')
+    expect(POINT_LINES.none).toContain('kept on the vertex that it starts on')
+    expect(POINT_LINES.noCloud).toContain('run, then click a square')
+    expect(POINT_LINES.density).toContain('this point always starts on its vertex and stays on it')
+    expect(POINT_LINES.magnetism).toContain('stays on the vertex that it starts on')
     expect(POINT_LINES.direction).toContain('rows')
+  })
+
+  it('names the tool for what it selects, and says of the selected point which vertex it starts on', () => {
+    expect(text).toContain('Select a Point')
+    expect(text).not.toContain('Select a Vertex')
+    expect(text).toContain('starts on vertex {{ count(store.point.vertex + 1) }}')
+    expect(text).toContain('data-point="mirrored"')
+    expect(text).toContain('POINT_LINES.noCloud')
   })
 
   it('has a slider, a field, a reset and a light for each of the three values, and an angle for the direction', () => {
@@ -166,9 +187,10 @@ describe('the point edit panel', () => {
       expect(text, hook).toContain(hook)
     }
     expect(text).toContain("field: 'angle'")
-    // Its rows are the three brushes, with their names and in their colours.
+    // Its rows are the three kinds of paint, in the colours of their brushes; density is one value, up and down.
     expect(text).toContain("import { BRUSHES as TOOLS } from '../tools/brush'")
-    for (const kind of ['density', 'magnetism', 'direction']) expect(text).toContain(`TOOLS.${kind}.label`)
+    expect(text).toContain("kind: 'density', label: 'Density'")
+    for (const kind of ['magnetism', 'direction']) expect(text).toContain(`TOOLS.${kind}.label`)
     expect(text).toContain('TOOLS[row.kind].colour')
   })
 
@@ -197,7 +219,8 @@ describe('the results panel', () => {
       'Quads', 'Vertices', 'Added', 'Dropped', 'Regular', 'Squareness', 'Weak', 'Folded', 'Split parts',
     ])
     expect(section(sections, 'Run').lines.map(l => l.label)).toEqual([
-      'Ended', 'Passes', 'Last move', 'Time', 'Preparing', 'Planning rows', 'Settling', 'Joining into quads',
+      'Ended', 'Passes', 'Simulated', 'Last move', 'Time', 'Preparing', 'Planning rows', 'Settling',
+      'Joining into quads',
     ])
   })
 
@@ -323,10 +346,11 @@ describe('numbers', () => {
 describe('the panels and the store', () => {
   // What the design names for the store (SPEC 3.7), and what the store had before it.
   const NAMED = [
-    'start', 'result', 'resultStats', 'tool', 'brush', 'setTool', 'setBrush', 'addStroke', 'undo', 'redo', 'canUndo',
+    'start', 'result', 'resultStats', 'tool', 'brushTool', 'clearBrush', 'brush', 'setTool', 'setBrush', 'addStroke', 'undo', 'redo', 'canUndo',
     'canRedo', 'clearStrokes', 'paintSurface', 'paintValues', 'paintSettled',
     // Symmetry and the point edit (DESIGN 3.7).
-    'symmetry', 'setSymmetry', 'pointMode', 'pointKind', 'point', 'pointValues', 'pointAngle', 'pointStarts',
+    'symmetry', 'setSymmetry', 'mirror', 'mirrorCloud', 'setMirrorCloud', 'pointMode', 'pointKind', 'point',
+    'pointValues', 'pointAngle', 'pointStarts', 'pointMirrored',
     'draftPoint', 'setPoint', 'resetPoint', 'showPointKind',
   ]
   const BEFORE = [
@@ -360,14 +384,23 @@ describe('the panels and the store', () => {
 
   it('the brush panel selects, sets, steps and clears through the store', () => {
     const text = readFileSync(`${ui}panels/BrushPanel.vue`, 'utf8')
-    for (const member of ['tool', 'setTool', 'brush', 'setBrush', 'undo', 'redo', 'canUndo', 'canRedo', 'clearStrokes']) {
+    for (const member of ['setTool', 'brush', 'setBrush', 'undo', 'redo', 'canUndo', 'canRedo', 'clearStrokes', 'brushTool', 'clearBrush']) {
       expect(text, member).toMatch(new RegExp(`\\bstore\\.${member}\\b`))
     }
   })
 
-  it('the view switches are those of the cubes, the quads and the paint, beside the model', () => {
+  it('the view switches are those of the original mesh, of the fluid mesh, and of what lies over both', () => {
     const text = readFileSync(`${ui}panels/ViewPanel.vue`, 'utf8')
-    const keys = [...text.matchAll(/key: '(\w+)', label: '(\w+)'/g)].map(m => [m[1], m[2]])
-    expect(keys).toEqual([['source', 'Model'], ['cloud', 'Cubes'], ['quads', 'Quads'], ['paint', 'Paint']])
+    const keys = [...text.matchAll(/key: '(\w+)', label: '([^']+)'/g)].map(m => [m[1], m[2]])
+    expect(keys).toEqual([
+      ['source', 'Faces'], ['sourceEdges', 'Edges'], ['sourceSmooth', 'Smooth'],
+      ['quads', 'Faces'], ['edges', 'Edges'], ['smooth', 'Smooth'], ['kept', 'Last Result'], ['cloud', 'Cubes'],
+      ['cubesWhenDone', 'Cubes When Done'], ['paint', 'Paint'], ['seams', 'Seams and Flow'], ['mirror', 'Mirror Planes'],
+    ])
+    expect(text).toMatch(/title: 'Original Mesh', all: 'original'/)
+    expect(text).toMatch(/title: 'Fluid Mesh', all: 'fluid'/)
+    // They drop down from the bar of the viewport.
+    expect(readFileSync(`${ui}panels/ViewMenu.vue`, 'utf8')).toContain('<ViewPanel />')
+    expect(readFileSync(`${ui}viewport/ViewportPane.vue`, 'utf8')).toContain('<ViewMenu />')
   })
 })

@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { prepareSource, SurfaceHit as Closest } from '../../engine/source'
 import { cube } from '../../engine/testmeshes'
 import type { PaintKind, Stroke, Vec3 } from '../../engine/types'
-import { RUN_DELAY, useAppStore } from '../store'
+import { STROKE_DELAY, useAppStore } from '../store'
 import type { AppStore } from '../store'
 import '../tools'
 import { BETWEEN_MOST, BRUSHES, POINT_GAP, POINT_STEP, makeBrush } from '../tools/brush'
@@ -246,7 +246,7 @@ describe('a brush', () => {
     drag(makeBrush('density'), [-0.5, 0], [0.5, 0])
     expect(store.status).toBe('done')
     await until(() => scripted.began.length === runs + 1, 'the run after the stroke')
-    expect(scripted.began.at(-1)! - at).toBeGreaterThanOrEqual(RUN_DELAY - 5)
+    expect(scripted.began.at(-1)! - at).toBeGreaterThanOrEqual(STROKE_DELAY - 5)
     expect(scripted.log.at(-1)).toBe(`run ${runs + 1} with 1 strokes`)
     await until(() => store.status === 'done', 'its end')
     store.undo()                                          // the whole stroke
@@ -368,7 +368,7 @@ describe('the three brushes', () => {
   it('are tools of the bar with the keys D, M and F, and the left button is theirs', () => {
     const kinds: PaintKind[] = ['density', 'magnetism', 'direction']
     // After the brushes comes the point edit, which is no brush.
-    expect(visibleTools.value.map(tool => tool.id)).toEqual(['orbit', ...kinds, 'point'])
+    expect(visibleTools.value.map(tool => tool.id)).toEqual(['orbit', 'density', 'density-lower', 'merge', 'magnetism', 'direction', 'point', 'seam', 'loop', 'flow'])
     expect(kinds.map(kind => BRUSHES[kind].shortcut)).toEqual(['d', 'm', 'f'])
     for (const kind of kinds) {
       const tool = toolForShortcut(BRUSHES[kind].shortcut)
@@ -378,6 +378,34 @@ describe('the three brushes', () => {
     }
     expect(visibleTools.value[0].onDown).toBeUndefined()  // with no brush the mouse turns the view
     expect(kinds.map(kind => BRUSHES[kind].colour)).toEqual(['#35c46a', '#4aa3ff', '#c77dff'])
+  })
+
+  it('merge counts only its width: its strength is always full, and with a key held it erases', () => {
+    store.setBrush({ strength: 0.3 })
+    drag(toolForShortcut('g')!, [-0.5, 0], [0.5, 0], 50)
+    drag(toolForShortcut('g')!, [-0.5, 0], [0.5, 0], 50, { ctrl: true })
+    expect(store.strokes.map(({ kind, amount }) => [kind, amount])).toEqual([['merge', 1], ['merge', -1]])
+  })
+
+  it('higher and lower density are brushes of their own that paint the same density, up and down', () => {
+    activateTool(toolForShortcut('s')!.id)
+    expect([store.brushTool, store.tool, store.paintKind]).toEqual(['density-lower', 'density', 'density'])
+    drag(toolForShortcut('s')!, [-0.5, 0], [0.5, 0], 50)
+    expect(store.strokes[0]).toMatchObject({ kind: 'density', amount: -0.5 })
+    expect(store.strokes[0].erase).toBeUndefined()
+    drag(toolForShortcut('s')!, [-0.5, 0], [0.5, 0], 50, { ctrl: true })         // with a key held it erases its own
+    expect(store.strokes[1]).toMatchObject({ kind: 'density', amount: 0.5, erase: true })
+    store.setTool('density')
+    expect(store.brushTool).toBe('density')
+    drag(toolForShortcut('d')!, [-0.5, 0], [0.5, 0], 50)
+    // Each clears what is its own, as one step.
+    store.clearBrush('density')
+    expect(store.strokes.map(stroke => stroke.amount)).toEqual([-0.5, 0.5])      // the eraser goes with its brush
+    store.undo()
+    store.clearBrush('density-lower')
+    expect(store.strokes.map(stroke => stroke.amount)).toEqual([0.5])
+    store.setTool(null)
+    expect(store.brushTool).toBeNull()
   })
 
   it('a key selects the brush in the store, and the registered tool paints with it', () => {

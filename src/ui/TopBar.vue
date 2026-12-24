@@ -59,7 +59,7 @@ async function exportObj(): Promise<void> {
         v-for="tool in visibleTools" :key="tool.id" class="btn" :class="{ on: activeTool.id === tool.id }"
         :title="tool.shortcut ? `${tool.label} (${tool.shortcut.toUpperCase()})` : tool.label" :data-tool="tool.id"
         @click="activateTool(tool.id)"
-      ><svg viewBox="0 0 24 24" aria-hidden="true"><path :d="tool.icon" /></svg>{{ tool.label }}</button>
+      ><svg viewBox="0 0 24 24" aria-hidden="true"><path :d="tool.icon" /></svg><span class="name">{{ tool.label }}</span></button>
     </span>
 
     <span class="gap" />
@@ -84,4 +84,6 @@ async function exportObj(): Promise<void> {
 .samples { height: 26px; width: 92px; background: var(--panel-raised); border-radius: 4px; cursor: pointer; }
 .gap { flex: 1; }
 .run { min-width: 52px; }
+/* On a narrow window only the tool in the hand has its name; the others say it when the pointer rests on them. */
+@media (max-width: 1430px) { .segmented .btn:not(.on) .name { display: none; } }
 </style>

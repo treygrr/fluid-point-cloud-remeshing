@@ -9,7 +9,8 @@
 // faces. Of the two answers each connected part keeps the smoother one.
 import type { PreparedSource } from '../source'
 import { buildCurvature, readCurvature, type Curvature } from '../source/curvature'
-import { K, type BuildCross, type FieldSurface, type Lines, type PaintFields, type ReadCross } from './contract'
+import { K, type BuildCross, type FieldSurface, type Lines, type PaintFields, type ReadCross, type Seams } from './contract'
+import { beyondSeams, seamDirections } from './seams'
 
 /** F, or a coarser copy of it. */
 interface Level {
@@ -86,7 +87,7 @@ function bendBetween(source: PreparedSource, field: FieldSurface, curvature: Cur
 
 /** The direction every vertex of F is told, and how firmly. */
 function constraints(
-  source: PreparedSource, field: FieldSurface, lines: Lines, paint: PaintFields,
+  source: PreparedSource, field: FieldSurface, lines: Lines, paint: PaintFields, seams: Seams | null, rest: Float32Array | null,
 ): { wanted: Float32Array; firm: Float32Array } {
   const n = field.vertexCount, normals = field.vertexNormals, p = source.positions
   const wanted = new Float32Array(n * 3), firm = new Float32Array(n)
@@ -126,6 +127,18 @@ function constraints(
     else if (lines.vertexKind[v] !== 0) onLine[v] = 1
   }
 
+  // The lines drawn by hand: a seam and the middle of a flow hold as a hard edge does, where no hard edge is.
+  const drawn = seams ? seamDirections(field, seams) : null
+  if (drawn) {
+    for (let x = 0; x < n; x++) {
+      if (drawn.firm[x] >= 1 && !onLine[x]) tell(x, drawn.way[x * 3], drawn.way[x * 3 + 1], drawn.way[x * 3 + 2])
+    }
+  }
+
+  // Further from them than they reach the field is the one without them: a line changes what is around it alone.
+  const far = seams && rest ? beyondSeams(field, seams) : null
+  if (far && rest) for (let x = 0; x < n; x++) if (far[x] && !onLine[x]) tell(x, rest[x * 3], rest[x * 3 + 1], rest[x * 3 + 2])
+
   // Everywhere else: softly what is painted, and where little or nothing is painted the way the model bends most.
   // Both are directions up to quarter turns, so they are added as numbers z = e^(i 4 angle) in the basis of the vertex.
   const curvature = buildCurvature(source), bend = bendBetween(source, field, curvature)
@@ -133,6 +146,16 @@ function constraints(
   for (let x = 0; x < n; x++) {
     if (onLine[x]) continue
     let re = z[x * 2], im = z[x * 2 + 1]
+    if (drawn && drawn.firm[x] > 0) {
+      // Beside a flow: its direction goes over what is painted, as firmly as it is felt there.
+      field.basis(x, basis)
+      const w = drawn.firm[x], dx = drawn.way[x * 3], dy = drawn.way[x * 3 + 1], dz = drawn.way[x * 3 + 2]
+      const c = dx * basis[0] + dy * basis[1] + dz * basis[2], s = dx * basis[3] + dy * basis[4] + dz * basis[5], l = c * c + s * s
+      if (l > 0.01) {
+        const c2 = (c * c - s * s) / l, s2 = (2 * c * s) / l
+        re = (1 - w) * re + w * (c2 * c2 - s2 * s2); im = (1 - w) * im + w * 2 * c2 * s2
+      }
+    }
     const painted = Math.min(1, Math.sqrt(re * re + im * im))
     const anisotropy = x < own ? curvature.anisotropy[x] : bend[x * 4 + 3]
     const bends = anisotropy >= K.ANISOTROPY_MIN && painted < 1
@@ -391,8 +414,8 @@ function roughness(level: Level, part: Uint32Array, parts: number): Float64Array
   return rough
 }
 
-export const buildCross: BuildCross = (source, field, lines, paint) => {
-  const n = field.vertexCount, { wanted, firm } = constraints(source, field, lines, paint)
+export const buildCross: BuildCross = (source, field, lines, paint, seams = null, rest = null) => {
+  const n = field.vertexCount, { wanted, firm } = constraints(source, field, lines, paint, seams, rest)
   const byLevels: Level = {
     n, normals: field.vertexNormals, areas: field.vertexAreas, adjStart: field.adjStart, adj: field.adj,
     wanted, firm, parent: null, axes: new Float32Array(n * 3),

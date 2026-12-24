@@ -7,7 +7,8 @@ import type {
 
 export type ToWorker =
   | { type: 'loadSource'; id: number; input: SourceInput }
-  | { type: 'run'; id: number; params: Params; guides: Guides }
+  // `incremental`: the run may build on the last one that came to its end (RunOptions).
+  | { type: 'run'; id: number; params: Params; guides: Guides; incremental?: boolean }
   | { type: 'cancel'; id: number }
   | { type: 'exportObj'; id: number }
   // Both are answered at once, also in the middle of a run: they do not wait in the queue of runs.

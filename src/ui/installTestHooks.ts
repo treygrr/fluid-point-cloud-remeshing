@@ -1,6 +1,7 @@
 // Puts window.__app in place, for the browser tests: see testHooks.ts.
 import { nextTick } from 'vue'
 import type { PaintValues } from '../engine/types'
+import { useSeamStore } from './seams'
 import { useViewStore } from './store'
 import type { AppStore } from './store'
 import { POINT_TOOL } from './tools/point'
@@ -19,7 +20,7 @@ function nextFrame(): Promise<void> {
 }
 
 export function installTestHooks(store: AppStore, viewport: () => Viewport | null): void {
-  const view = useViewStore()
+  const view = useViewStore(), seams = useSeamStore()
   const ready = (): Viewport => {
     const vp = viewport()
     if (!vp) throw new Error('The viewport is not ready.')
@@ -47,7 +48,7 @@ export function installTestHooks(store: AppStore, viewport: () => Viewport | nul
     pick: (x, y) => viewport()?.pick(x, y) ?? null,
     setStrokes: strokes => store.setStrokes(strokes),
     strokes: () => store.strokes,
-    activeTool: () => store.tool ?? '',
+    activeTool: () => store.brushTool ?? '',
     mesh: () => store.snapshot,
     start: () => store.start,
     result: () => store.result,
@@ -105,5 +106,17 @@ export function installTestHooks(store: AppStore, viewport: () => Viewport | nul
     setPoint: (kind, amount, angle) => store.setPoint(kind, amount, angle),
     resetPoint: kind => store.resetPoint(kind),
     pointDrawn: () => ready().pointCounts(),
+    pointSquare() {
+      const { selected, mirrored } = store.pointShown
+      return selected && {
+        row: selected.row, position: selected.position, size: selected.size,
+        mirrored: mirrored.map(image => ({ row: image.row, position: image.position })),
+      }
+    },
+    setMirrorCloud: on => store.setMirrorCloud(on),
+    mirrorCloud: () => store.mirrorCloud,
+    setLineTool: id => activateTool(id ?? 'orbit'),
+    linesDrawn: () => ready().lineCounts(),
+    loop: () => seams.selected && { id: seams.selected.id, turn: seams.selected.ring.turn, handles: seams.handles },
   }
 }

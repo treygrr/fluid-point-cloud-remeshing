@@ -228,7 +228,7 @@ export class AppPage {
   // ---- Brushes and paint -----------------------------------------------------------------------------------------
 
   /** Takes a brush in the hand; null puts it down. */
-  setTool(tool: PaintKind | null): Promise<void> {
+  setTool(tool: PaintKind | 'density-lower' | null): Promise<void> {
     return this.page.evaluate(t => window.__app!.setTool!(t), tool)
   }
 

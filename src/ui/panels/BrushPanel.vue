@@ -3,20 +3,21 @@
 // and forth over what was painted, and a line that says what the selected brush does.
 import { computed } from 'vue'
 import { useAppStore } from '../store'
-import { BRUSHES, BRUSH_RADIUS, BRUSH_STRENGTH, MIRRORS, brushLine, brushOf, setCounts, strokeCounts } from './brushes'
+import {
+  BRUSHES, BRUSH_RADIUS, BRUSH_STRENGTH, MIRRORS, MIRROR_CLOUD_HELP, brushLine, brushOf, setCounts, strokeCounts,
+} from './brushes'
 import NumberControl from './NumberControl.vue'
 
 const store = useAppStore()
 
 const counts = computed(() => strokeCounts(store.strokes))
-/** Strokes and values set on vertices together: what Clear takes away. */
+/** Strokes of the selected brush and values set on vertices like them, together: what Clear takes away. */
 const all = computed(() => {
-  const set = setCounts(store.strokes)
-  return { density: counts.value.density + set.density, magnetism: counts.value.magnetism + set.magnetism,
-    direction: counts.value.direction + set.direction }
+  const id = selected.value?.id
+  return id ? counts.value[id] + setCounts(store.strokes)[id] : 0
 })
-const selected = computed(() => brushOf(store.tool))
-const line = computed(() => brushLine(store.tool, store.pointMode))
+const selected = computed(() => brushOf(store.brushTool))
+const line = computed(() => brushLine(store.brushTool, store.pointMode))
 
 /** What a brush has painted; nothing is said of a brush that has painted nothing. */
 const strokesText = (n: number): string => n === 0 ? '' : n === 1 ? '1 stroke' : `${n} strokes`
@@ -30,14 +31,14 @@ const strength = computed(() => Number((store.brush.strength * 100).toPrecision(
     <summary>Brushes</summary>
     <div class="brushes" role="toolbar" aria-label="Brushes">
       <button
-        v-for="brush in BRUSHES" :key="brush.kind" class="brush" :class="{ selected: store.tool === brush.kind }"
-        :style="{ '--brush': brush.color }" :aria-pressed="store.tool === brush.kind" :data-brush="brush.kind"
+        v-for="brush in BRUSHES" :key="brush.id" class="brush" :class="{ selected: store.brushTool === brush.id }"
+        :style="{ '--brush': brush.color }" :aria-pressed="store.brushTool === brush.id" :data-brush="brush.id"
         :title="`${brush.label} (${brush.key.toUpperCase()}). Click again, or Esc, to put it down.`"
-        @click="store.setTool(store.tool === brush.kind ? null : brush.kind)"
+        @click="store.setTool(store.brushTool === brush.id ? null : brush.id)"
       >
         <i class="swatch" />
         <span class="name">{{ brush.label }}</span>
-        <span class="strokes num">{{ strokesText(counts[brush.kind]) }}</span>
+        <span class="strokes num">{{ strokesText(counts[brush.id]) }}</span>
         <kbd>{{ brush.key.toUpperCase() }}</kbd>
       </button>
     </div>
@@ -52,10 +53,11 @@ const strength = computed(() => Number((store.brush.strength * 100).toPrecision(
     <NumberControl
       label="Strength" :min="BRUSH_STRENGTH.min * 100" :max="BRUSH_STRENGTH.max * 100" :step="BRUSH_STRENGTH.step * 100"
       unit="%" :reset-to="BRUSH_STRENGTH.initial * 100" data-brush-setting="strength"
-      help="How much one stroke lays on or takes away. 100 paints fully in one stroke."
+      :disabled="selected?.widthOnly"
+      :help="selected?.widthOnly ? 'Only the radius counts for this brush.' : 'How much one stroke lays on or takes away. 100 paints fully in one stroke.'"
       :model-value="strength" @update:model-value="store.setBrush({ strength: $event / 100 })"
     />
-    <div class="row" title="Symmetry: every stroke, and every value set on a vertex, is also laid on its mirror image.">
+    <div class="row" title="Symmetry: every stroke, and every value set on a point, is also laid on its mirror image.">
       <span class="label">Symmetry</span>
       <span class="wide mirrors" role="group" aria-label="Symmetry">
         <button
@@ -63,6 +65,12 @@ const strength = computed(() => Number((store.brush.strength * 100).toPrecision(
           :aria-pressed="store.symmetry[mirror.axis]" :data-symmetry="mirror.axis" :title="mirror.help"
           @click="store.setSymmetry({ [mirror.axis]: !store.symmetry[mirror.axis] })"
         >{{ mirror.label }}</button>
+        <span class="gap" />
+        <button
+          class="btn small cloud" :class="{ on: store.mirrorCloud, idle: !store.mirror }"
+          :aria-pressed="store.mirrorCloud" data-symmetry="cloud" :title="MIRROR_CLOUD_HELP"
+          @click="store.setMirrorCloud(!store.mirrorCloud)"
+        >Cloud</button>
       </span>
     </div>
 
@@ -76,13 +84,13 @@ const strength = computed(() => Number((store.brush.strength * 100).toPrecision(
       >Redo</button>
       <span class="gap" />
       <button
-        v-if="selected" class="btn small" data-action="clear" :disabled="all[selected.kind] === 0"
+        v-if="selected" class="btn small" data-action="clear" :disabled="all === 0"
         :title="`Takes away everything painted with ${selected.label}, and what is set of it on single vertices`"
-        @click="store.clearStrokes(selected.kind)"
-      >Clear {{ selected.label }}</button>
+        @click="store.clearBrush(selected.id)"
+      >Clear {{ selected.label.replace(/ (Density|Points)$/, '') }}</button>
       <button
         class="btn small" data-action="clear-all" :disabled="store.strokes.length === 0"
-        title="Takes away everything painted, with every brush, and every value set on a vertex"
+        title="Takes away everything painted, every value set on a vertex, and every seam and flow"
         @click="store.clearStrokes()"
       >Clear All</button>
     </div>
@@ -108,6 +116,9 @@ kbd { font: inherit; font-size: 10px; text-align: center; color: var(--text-dim)
   -webkit-user-select: text; }
 .mirrors { display: flex; gap: 4px; }
 .mirrors .btn { min-width: 30px; font-weight: 600; }
+.mirrors .gap { flex: 1; }
+/* It does nothing while no mirror is on. */
+.mirrors .cloud.idle { opacity: 0.55; }
 .steps { display: flex; align-items: center; gap: 5px; margin-top: 6px; }
 .gap { flex: 1; }
 </style>

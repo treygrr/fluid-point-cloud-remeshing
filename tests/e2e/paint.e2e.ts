@@ -12,11 +12,11 @@ afterAll(() => app?.stop())
 type Colour = [number, number, number]
 /** The colour that each brush paints in where it adds. */
 const COLOURS: Record<PaintKind, Colour> = {
-  density: [0x35, 0xc4, 0x6a], magnetism: [0x4a, 0xa3, 0xff], direction: [0xc7, 0x7d, 0xff],
+  density: [0x35, 0xc4, 0x6a], merge: [0xff, 0xd2, 0x3f], magnetism: [0x4a, 0xa3, 0xff], direction: [0xc7, 0x7d, 0xff],
 }
 const KINDS = Object.keys(COLOURS) as PaintKind[]
 /** The colour of density where the brush took away. */
-const TAKEN: Colour = [0x0d, 0x3b, 0x21]
+const TAKEN: Colour = [0xff, 0x54, 0x70]
 /** Paint is seen when it moves a pixel this far towards its colour on one channel, of 255. */
 const SEEN = 40
 
@@ -129,10 +129,17 @@ it.each(['Alt', 'Control', 'Meta'])('a drag with %s held takes the paint away ag
     const gone = await withAndWithout(page, 'density', under)
     expect(apart(gone.painted, gone.bare)).toBeLessThan(SEEN / 2)
 
-    // Once more, where nothing is painted now: points are taken away, and that is seen in the dark colour.
-    const least = await page.runAfter(() => page.drag(from, to, [key]), 'the run that taking away starts')
+    // Once more, where nothing is painted now: the key only erases, so nothing is laid.
+    const same = await page.runAfter(() => page.drag(from, to, [key]), 'the run that erasing starts')
     await page.pointerAway()
-    expect((await page.strokes()).map(stroke => stroke.amount)).toEqual([1, -1, -1])
+    expect(same.points).toBe(first.points)
+    expect(await page.paintAt(middle)).toBe(0)
+
+    // Lower Density takes points away, in a colour of its own.
+    await page.setTool('density-lower')
+    const least = await page.runAfter(() => page.drag(from, to), 'the run that lowering starts')
+    await page.pointerAway()
+    expect((await page.strokes()).map(stroke => stroke.amount)).toEqual([1, -1, -1, -1])
     expect(least.points).toBeLessThan(first.points)
     expect(await page.paintAt(middle)).toBeLessThan(-0.9)
     await page.screenshot(`paint-away-${key}`)
@@ -174,7 +181,7 @@ it('shows paint in the middle of a long face of the tube that has no vertices (#
       const { painted, bare } = await withAndWithout(page, kind, under)
       expect(towards(painted, bare, COLOURS[kind])).toBeGreaterThanOrEqual(SEEN)
     }
-    expect(await page.strokes()).toHaveLength(3)
+    expect(await page.strokes()).toHaveLength(KINDS.length)
   }))
 
 it('answers a brush in the middle of a long run (#20)', () => app.open('paint-during-run', async page => {

@@ -7,20 +7,24 @@ import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js'
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js'
 import type { PaintKind, PaintSurface, PaintValues, Snapshot } from '../../engine/types'
 import { BRUSHES } from '../tools/brush'
+import type { BrushId } from '../tools/brush'
 import { changeShader, RAISED } from './shaders'
 
 /** The colour of a brush as a number, 0xrrggbb. */
-const colourOf = (kind: PaintKind): number => Number.parseInt(BRUSHES[kind].colour.slice(1), 16)
+const colourOf = (id: BrushId): number => Number.parseInt(BRUSHES[id].colour.slice(1), 16)
 
 /** The colour of each kind of paint where the brush added, which is the colour of its brush, and a dark one of the
- *  same hue where it took away. Direction is only ever laid. */
+ *  same hue where it took away. Density has a brush for each, and the colours of both. Direction is only ever laid. */
 export const PAINT_COLOURS: Record<PaintKind, { added: number; taken: number }> = {
-  density: { added: colourOf('density'), taken: 0x0d3b21 },
+  density: { added: colourOf('density'), taken: colourOf('density-lower') },
+  merge: { added: colourOf('merge'), taken: colourOf('merge') },
   magnetism: { added: colourOf('magnetism'), taken: 0x0e2c4d },
   direction: { added: colourOf('direction'), taken: colourOf('direction') },
 }
 /** How much of the model full paint covers. */
-export const PAINT_OPACITY = 0.75
+export const PAINT_OPACITY = 0.85
+/** And merge paint, which is full wherever it is: the points that are left are seen through it. */
+export const MERGE_OPACITY = 0.4
 /** The short lines along a painted direction: at every so many vertices, where the paint is firmer than this. */
 export const LINE_EVERY = 4
 export const LINE_FROM = 0.2
@@ -31,15 +35,17 @@ export const PAINT_OVER = 1.12
 const LIFT_CELL = 0.02
 
 /** Red, green, blue and opacity per vertex of the paint surface, the colours as three.js reckons with them. The
- *  opacity is the size of the value, up to PAINT_OPACITY for a full one; where nothing is painted it is 0. */
+ *  opacity is the root of the size of the value, up to PAINT_OPACITY for a full one, so that also a weak stroke is
+ *  seen; where nothing is painted it is 0. */
 export function paintColours(paint: PaintValues, out?: Float32Array): Float32Array {
   const { values } = paint, n = values.length
   const c = out && out.length === n * 4 ? out : new Float32Array(n * 4)
+  const full = paint.kind === 'merge' ? MERGE_OPACITY : PAINT_OPACITY
   const added = new Color(PAINT_COLOURS[paint.kind].added), taken = new Color(PAINT_COLOURS[paint.kind].taken)
   for (let v = 0, o = 0; v < n; v++, o += 4) {
     const value = values[v], colour = value < 0 ? taken : added
     c[o] = colour.r; c[o + 1] = colour.g; c[o + 2] = colour.b
-    c[o + 3] = PAINT_OPACITY * Math.min(1, Math.abs(value))
+    c[o + 3] = full * Math.sqrt(Math.min(1, Math.abs(value)))
   }
   return c
 }

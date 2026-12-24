@@ -120,7 +120,7 @@ describe('worker and client', () => {
   })
 
   it('a new run takes the place of the one before', async () => {
-    const { session, log } = fakeSession(1000)
+    const { session, log } = fakeSession(1000, false, 1)
     const client = connect(session)
     let oldCalls = 0
     const first = client.run(makeParams({ density: 1 }), NO_GUIDES, { onSnapshot: () => oldCalls++ })
@@ -146,7 +146,7 @@ describe('worker and client', () => {
   })
 
   it('a new model ends the run in flight', async () => {
-    const { session, log } = fakeSession(1000)
+    const { session, log } = fakeSession(1000, false, 1)
     const client = connect(session)
     const running = client.run(makeParams(), NO_GUIDES)
     await new Promise(resolve => setTimeout(resolve, 30))

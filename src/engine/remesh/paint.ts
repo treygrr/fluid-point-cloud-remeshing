@@ -33,6 +33,11 @@ const SAME_POINT = 1e-6
 const TANGENT_MIN = 0.1
 /** A direction that is painted less firmly than this after a stroke took from it is not painted at all. */
 const ERASED = 1e-6
+/** What an eraser leaves of density or magnetism that is less than this is gone too. */
+const DUST = 0.02
+/** The size of a merged point, in radii of the brush: its width, and room for the neighbours that settle closer than
+ *  their size. Measured on 32 dabs: 19 leave one point or none, 28 two at most; with the bare width 12 and 29. */
+const MERGE_SIZE = 2.6
 /** A corner of a triangle with less of a place than this has none of it. */
 const SHARE_MIN = 1e-6
 /** A segment is looked at in at most this many places for the triangles it runs over. */
@@ -84,6 +89,8 @@ function copyOf(stroke: Stroke): Stroke {
   }
   if (stroke.mirror) copy.mirror = [stroke.mirror[0], stroke.mirror[1], stroke.mirror[2]]
   if (stroke.single) copy.single = true
+  if (stroke.erase) copy.erase = true
+  if (stroke.closed) copy.closed = true
   return copy
 }
 
@@ -94,6 +101,7 @@ export const paintStrokes: PaintStrokes = (source, field, strokes, from) => {
   const density = start ? start.density.slice() : new Float32Array(n)
   const magnetism = start ? start.magnetism.slice() : new Float32Array(n)
   const direction = start ? start.direction.slice() : new Float32Array(n * 2)
+  const merge = start ? start.merge.slice() : new Float32Array(n)
   const kept: Stroke[] = start ? start.strokes.slice() : []
 
   const P = field.positions, N = field.vertexNormals, faces = field.faceNormals
@@ -147,6 +155,7 @@ export const paintStrokes: PaintStrokes = (source, field, strokes, from) => {
     const stroke = strokes[s]
     kept.push(copyOf(stroke))
     if (stroke.single) continue                    // set on a vertex: not painted
+    if (stroke.kind === 'seam' || stroke.kind === 'flow') continue             // a line: not paint (seams.ts)
     const r = (Math.max(stroke.radius, K.BRUSH_MIN) * D) / 100, a = Math.min(1, Math.max(-1, stroke.amount))
     if (!(r > 0) || !Number.isFinite(r) || !(a > 0 || a < 0)) continue
 
@@ -227,6 +236,12 @@ export const paintStrokes: PaintStrokes = (source, field, strokes, from) => {
       }
     }
 
+    // Merging has no falloff: it holds for everything under the brush, and the widest brush counts.
+    if (stroke.kind === 'merge') {
+      for (let k = 0; k < count; k++) merge[reached[k]] = a > 0 ? Math.max(merge[reached[k]], MERGE_SIZE * r) : 0
+      continue
+    }
+
     // What the stroke gives each of them: all of it under the line, nothing at the radius.
     const values = stroke.kind === 'density' ? density : magnetism
     for (let k = 0; k < count; k++) {
@@ -234,7 +249,10 @@ export const paintStrokes: PaintStrokes = (source, field, strokes, from) => {
       if (stroke.kind !== 'direction') {
         // The step is rounded as it is stored, so that the same stroke with the opposite amount takes it away again
         // to the last bit.
-        values[v] = Math.min(1, Math.max(-1, values[v] + Math.fround(a * f)))
+        const was = values[v], next = was + Math.fround(a * f)
+        // An eraser works on what lies on its side of nothing, and stops there.
+        if (!stroke.erase) values[v] = Math.min(1, Math.max(-1, next))
+        else if (a < 0 ? was > 0 : was < 0) values[v] = (a < 0 ? next > DUST : next < -DUST) ? next : 0
         continue
       }
       const re = direction[v * 2], im = direction[v * 2 + 1]
@@ -283,10 +301,11 @@ export const paintStrokes: PaintStrokes = (source, field, strokes, from) => {
       direction[v * 2 + 1] = a * 2 * c2 * s2
     }
   }
-  return { strokes: kept, density, magnetism, direction }
+  return { strokes: kept, density, magnetism, direction, merge }
 }
 
 export const showPaint: ShowPaint = (field, paint, kind) => {
+  if (kind === 'merge') return { kind, values: paint.merge.map(width => (width > 0 ? 1 : 0)), directions: new Float32Array(0) }
   if (kind !== 'direction') {
     return { kind, values: (kind === 'density' ? paint.density : paint.magnetism).slice(), directions: new Float32Array(0) }
   }

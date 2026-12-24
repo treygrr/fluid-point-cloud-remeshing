@@ -1,7 +1,8 @@
-// The point edit (docs/DESIGN.md, section 1, item 12): a click on the model selects the vertex nearest to it, of the
-// vertices that the cloud may start on. The panel then shows the values of that vertex for the three brushes and
-// sets them; that, and which vertices there are, is the store's business. Here is the tool of the bar, and how the
-// direction of a vertex is told as an angle.
+// The point edit (docs/DESIGN.md, section 1, item 12): a click on the model selects the point of the cloud whose
+// square is nearest to it, as the squares are drawn. The panel then shows the values of that point for the three
+// brushes and sets them, on the vertex that the point starts on; that, and which points there are, is the store's
+// business. Here is the tool of the bar, how the direction of a point is told as an angle, and how the values that
+// were set together are named.
 import type { Vec3 } from '../../engine/types'
 import type { Tool } from './registry'
 
@@ -9,6 +10,21 @@ export const POINT_TOOL = 'point'
 
 /** How near a value that is set lies to its vertex, in spacings of the vertices there: as the engine has it. */
 export const SET_REACH = 0.5
+/** A cube lies on the vertex that it starts on in the first snapshot of a run: this near, in spacings. */
+export const START_REACH = 1e-3
+/** A click selects the square nearest to it, when it is no further from it than this many of its sides. */
+export const SQUARE_REACH = 1.5
+/** The mirror image of a point is the point whose square lies this near to the image of its square, in sides. */
+export const PARTNER_REACH = 0.5
+
+/** The names of values set on points: `set-7` for the selected point, `set-7m1` for its image across x, `set-7m3`
+ *  across x and y: a bit per axis. They say which were set together, and how each is mirrored. */
+export function groupOf(id: string): { group: number; flip: number } | null {
+  const parts = /^set-(\d+)(?:m([1-7]))?$/.exec(id)
+  return parts ? { group: Number(parts[1]), flip: Number(parts[2] ?? 0) } : null
+}
+/** The signs of an image mirrored across the axes of `flip`: -1 for an axis that it is mirrored across. */
+export const signsOf = (flip: number): Vec3 => [flip & 1 ? -1 : 1, flip & 2 ? -1 : 1, flip & 4 ? -1 : 1]
 
 const unit = (v: Vec3): Vec3 => {
   const length = Math.hypot(v[0], v[1], v[2]) || 1

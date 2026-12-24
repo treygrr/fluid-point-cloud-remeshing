@@ -85,7 +85,7 @@ describe('the viewport', () => {
     const methods: [keyof Viewport, number][] = [
       ['setResult', 1], ['setKept', 1], ['setPaintSurface', 1], ['setPaint', 1], ['setBrush', 3], ['pixel', 2], ['setView', 1],
       // Symmetry and the point edit.
-      ['setMirror', 1], ['setVertices', 1], ['setPointMarks', 2], ['setPointRings', 2], ['pointCounts', 0],
+      ['setMirror', 1], ['setPointMode', 1], ['setPointMarks', 2], ['setPointRings', 2], ['pointCounts', 0],
     ]
     for (const [name, takes] of methods) {
       expect(typeof Viewport.prototype[name], name).toBe('function')
@@ -302,11 +302,12 @@ describe('the paint', () => {
 
   it('has the colours of the design', () => {
     expect(PAINT_COLOURS).toEqual({
-      density: { added: 0x35c46a, taken: 0x0d3b21 },
+      density: { added: 0x35c46a, taken: 0xff5470 },
+      merge: { added: 0xffd23f, taken: 0xffd23f },
       magnetism: { added: 0x4aa3ff, taken: 0x0e2c4d },
       direction: { added: 0xc77dff, taken: 0xc77dff },
     })
-    expect(PAINT_OPACITY).toBe(0.75)
+    expect(PAINT_OPACITY).toBe(0.85)
   })
 
   it.each(['density', 'magnetism', 'direction'] as const)('colours %s by what is painted', kind => {
@@ -316,16 +317,16 @@ describe('the paint', () => {
     expect(colours.length).toBe(160)
     for (let v = 0; v < 40; v++) {
       const value = paint.values[v]
-      // As opaque as the paint is strong: nothing where nothing is painted, three quarters where it is full.
-      expect(colours[v * 4 + 3]).toBeCloseTo(0.75 * Math.abs(value), 6)
+      // More opaque the stronger the paint is: nothing where nothing is painted, and a weak stroke is still seen.
+      expect(colours[v * 4 + 3]).toBeCloseTo(0.85 * Math.sqrt(Math.abs(value)), 6)
       const wanted = linear(value < 0 ? PAINT_COLOURS[kind].taken : PAINT_COLOURS[kind].added)
       for (let k = 0; k < 3; k++) expect(colours[v * 4 + k]).toBeCloseTo(wanted[k], 5)
     }
   })
 
-  it('is darker where paint took away', () => {
+  it('is darker where magnetism was taken away; lower density has a colour of its own', () => {
     const light = (hex: number): number => { const [r, g, b] = linear(hex); return 0.2126 * r + 0.7152 * g + 0.0722 * b }
-    for (const kind of ['density', 'magnetism'] as const) {
+    for (const kind of ['magnetism'] as const) {
       expect(light(PAINT_COLOURS[kind].taken)).toBeLessThan(light(PAINT_COLOURS[kind].added) / 4)
     }
   })
@@ -333,7 +334,7 @@ describe('the paint', () => {
   it('is never more opaque than full paint, and writes into the array it is given', () => {
     const own = new Float32Array(160)
     expect(paintColours(paintOf('density', v => v - 20), own)).toBe(own)
-    for (let v = 0; v < 40; v++) expect(own[v * 4 + 3]).toBeCloseTo(v === 20 ? 0 : 0.75, 6)
+    for (let v = 0; v < 40; v++) expect(own[v * 4 + 3]).toBeCloseTo(v === 20 ? 0 : 0.85, 6)
   })
 
   it('draws a short cross along the direction at every fourth vertex that is painted', () => {

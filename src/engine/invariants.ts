@@ -452,7 +452,7 @@ export async function timeRun(session: Session, params: Params, guides: Guides, 
       const last = paint.strokes[paint.strokes.length - 1], points = Math.max(1, last.points.length / 3)
       const drawn = { ...last, points: last.points.slice(0, 3 * (1 + (asked++ % points))) }
       const asking = performance.now()
-      session.paint(last.kind, { strokes: [...paint.strokes.slice(0, -1), drawn] })
+      session.paint(last.kind === 'seam' || last.kind === 'flow' ? 'direction' : last.kind, { strokes: [...paint.strokes.slice(0, -1), drawn] })
       paintWait = Math.max(paintWait, waited + performance.now() - asking)
     }
     from = performance.now()

@@ -1,12 +1,18 @@
-// The three brushes: density, magnetism and direction (docs/DESIGN.md, section 1). A drag on the model records the
+// The brushes: higher density, lower density, merge, magnetism and direction (docs/DESIGN.md, section 1). A drag on the model records the
 // places under the pointer and, on release, adds them to the strokes of the store as one stroke. What a stroke does
 // to the cloud is the engine's business; a brush only says where it went, how wide it was and how much it lays on.
 // With symmetry on, the stroke also says in which planes it is mirrored (section 1, item 11).
 import type { PaintKind, Stroke, Vec3 } from '../../engine/types'
 import type { Tool, ToolContext, ToolPointer } from './registry'
 
+/** Every kind of paint has a brush of its name; density has two: `density` raises it, `density-lower` lowers it. */
+export type BrushId = PaintKind | 'density-lower'
+
 export interface BrushInfo {
-  kind: PaintKind
+  id: BrushId
+  kind: PaintKind            // what it paints: both density brushes paint the same density, up and down
+  lowers?: boolean           // it takes away where the others add
+  widthOnly?: boolean        // only its width counts, not its strength
   label: string
   shortcut: string
   colour: string             // of its paint on the model, and of its button: '#rrggbb'
@@ -16,20 +22,37 @@ export interface BrushInfo {
 /** The one place that says what the brushes are called, which key selects each and which colour it paints in: the
  *  bar, the brush panel and the paint on the model all read it here. */
 
-export const BRUSHES: Record<PaintKind, BrushInfo> = {
+export const BRUSHES: Record<BrushId, BrushInfo> = {
   density: {
-    kind: 'density', label: 'Density', shortcut: 'd', colour: '#35c46a',
+    id: 'density', kind: 'density', label: 'Higher Density', shortcut: 'd', colour: '#35c46a',
     icon: 'M6 6h.01M12 6h.01M18 6h.01M6 12h.01M12 12h.01M18 12h.01M6 18h.01M12 18h.01M18 18h.01',
   },
+  'density-lower': {
+    id: 'density-lower', kind: 'density', lowers: true, label: 'Lower Density', shortcut: 's', colour: '#ff5470',
+    icon: 'M7 7h.01M17 7h.01M7 17h.01M17 17h.01',
+  },
+  merge: {
+    id: 'merge', kind: 'merge', widthOnly: true, label: 'Merge Points', shortcut: 'g', colour: '#ffd23f',
+    icon: 'M4 4l5 5M20 4l-5 5M4 20l5-5M20 20l-5-5M9 5v4H5M15 5v4h4M9 19v-4H5M15 19v-4h4',
+  },
   magnetism: {
-    kind: 'magnetism', label: 'Magnetism', shortcut: 'm', colour: '#4aa3ff',
+    id: 'magnetism', kind: 'magnetism', label: 'Magnetism', shortcut: 'm', colour: '#4aa3ff',
     icon: 'M6 4v8a6 6 0 0 0 12 0V4h-4v8a2 2 0 0 1-4 0V4zM6 8h4M14 8h4',
   },
   direction: {
-    kind: 'direction', label: 'Direction', shortcut: 'f', colour: '#c77dff',
+    id: 'direction', kind: 'direction', label: 'Direction', shortcut: 'f', colour: '#c77dff',
     icon: 'M4 12h15M14 7l5 5-5 5M4 6h5M4 18h5',
   },
 }
+
+/** The brush that a tool of the bar is; null for a tool that is none. */
+export const brushInfo = (id: string): BrushInfo | null => Object.values(BRUSHES).find(brush => brush.id === id) ?? null
+/** Whether a stroke is one of a brush: seams and flows are lines, with tools of their own (seam.ts). */
+export const isPaint = (stroke: Stroke): stroke is Stroke & { kind: PaintKind } => stroke.kind !== 'seam' && stroke.kind !== 'flow'
+/** The brush that laid a stroke. A density brush that erases takes from its own paint: so an eraser that brings density
+ *  down is a stroke of the brush that raises it. */
+export const brushFor = ({ kind, amount, erase }: Pick<Stroke, 'amount' | 'erase'> & { kind: PaintKind }): BrushId =>
+  kind === 'density' && (erase ? amount > 0 : amount < 0) ? 'density-lower' : kind
 
 /** The limits of the brush in the hand, and what it starts with: the radius in percent of the model's diagonal, the
  *  strength as the part of full paint that one stroke lays on. */
@@ -49,7 +72,7 @@ export const BETWEEN_MOST = 48
 
 let made = 0
 /** A name for a new stroke that none of `taken` has. */
-function newId(taken: readonly Stroke[]): string {
+export function newId(taken: readonly Stroke[]): string {
   for (;;) {
     const id = `stroke-${++made}`
     if (!taken.some(stroke => stroke.id === id)) return id
@@ -58,9 +81,9 @@ function newId(taken: readonly Stroke[]): string {
 
 const distance = (a: Vec3, b: Vec3): number => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
 
-/** The brush of one kind of paint, as a tool of the bar. */
-export function makeBrush(kind: PaintKind): Tool {
-  const { label, shortcut, icon } = BRUSHES[kind]
+/** A brush as a tool of the bar. */
+export function makeBrush(id: BrushId): Tool {
+  const { kind, lowers = false, widthOnly = false, label, shortcut, icon } = BRUSHES[id]
   /** The stroke between press and release. Its points are added to, so the store gets a copy of it every time. */
   let hand: Stroke | null = null
   let last: Vec3 = [0, 0, 0]       // the newest point of it
@@ -104,15 +127,18 @@ export function makeBrush(kind: PaintKind): Tool {
   }
 
   return {
-    id: kind, label, shortcut, icon, cursor: 'crosshair',
+    id, label, shortcut, icon, cursor: 'crosshair',
 
     /** A press off the model is let go: it turns the view. */
     onDown(pointer, context) {
       const { store } = context
       if (!pointer.hit || !store.source) return false
-      const { radius, strength } = store.brush
-      const takesAway = pointer.ctrl || pointer.alt
+      const { radius } = store.brush, strength = widthOnly ? 1 : store.brush.strength
+      // With a key held a brush takes away. The two for density only erase what they painted themselves: neither ever
+      // lays the paint of the other.
+      const held = pointer.ctrl || pointer.alt, takesAway = held !== lowers
       hand = { id: newId(store.strokes), kind, points: [], radius, amount: takesAway ? -strength : strength }
+      if (held && kind === 'density') hand.erase = true
       // The planes are those of the press: a stroke is mirrored as a whole or not at all.
       const mirror = store.mirror
       if (mirror) hand.mirror = [mirror[0], mirror[1], mirror[2]]

@@ -28,9 +28,9 @@ export function serveSession(session: Session, post: Post): (message: ToWorker) 
     })
   }
 
-  async function run({ id, params, guides }: RunRequest, signal: { cancelled: boolean }): Promise<void> {
+  async function run({ id, params, guides, incremental }: RunRequest, signal: { cancelled: boolean }): Promise<void> {
     if (signal.cancelled) throw new Error(RUN_CANCELLED)
-    for await (const event of session.run(params, guides, signal)) {
+    for await (const event of session.run(params, guides, signal, incremental ? { incremental: true } : undefined)) {
       if (event.kind === 'progress') {
         post({ type: 'progress', id, stage: event.stage, fraction: event.fraction }, [])
       } else {
@@ -57,9 +57,14 @@ export function serveSession(session: Session, post: Post): (message: ToWorker) 
       kinds: source.kinds.slice(),
       quads: source.quads.slice(),
     }
-    post({ type: 'snapshot', id, pass, final, mesh, stats }, [
+    const buffers = [
       mesh.points.buffer, mesh.normals.buffer, mesh.sizes.buffer, mesh.axes.buffer, mesh.kinds.buffer, mesh.quads.buffer,
-    ])
+    ]
+    if (source.starts) {
+      mesh.starts = source.starts.slice()
+      buffers.push(mesh.starts.buffer)
+    }
+    post({ type: 'snapshot', id, pass, final, mesh, stats }, buffers)
   }
 
   /** Answers a request without the queue. The session keeps the surface and may keep the values, so copies go out. */
@@ -141,9 +146,19 @@ export function serveSession(session: Session, post: Post): (message: ToWorker) 
   }
 }
 
-/** Gives the event loop a turn, so that messages sent in the meantime are seen. */
+/** Gives the event loop a turn, so that messages sent in the meantime are seen. The turn is a message to itself and
+ *  not a timer: a timer of no length still waits 4 ms from the fifth in a row on, and a run has a hundred events and
+ *  more, so that a short run waited longer than it worked. */
 function turn(): Promise<void> {
-  return new Promise(resolve => setTimeout(resolve, 0))
+  if (typeof MessageChannel === 'undefined') return new Promise(resolve => setTimeout(resolve, 0))
+  return new Promise(resolve => {
+    const { port1, port2 } = new MessageChannel()
+    port1.onmessage = () => {
+      port1.close()
+      resolve()
+    }
+    port2.postMessage(null)
+  })
 }
 
 if ('WorkerGlobalScope' in globalThis) {

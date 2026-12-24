@@ -6,7 +6,7 @@
 // place. A cube that does not move in a round keeps its bits. Everything a round needs is in the cloud: what is kept
 // here between two rounds is working memory that every round fills anew.
 import { SurfaceHit } from '../source'
-import { K, KIND, type Cloud, type RunContext, type Settle } from './contract'
+import { K, KIND, mirrorPlanes, type Cloud, type RunContext, type Settle } from './contract'
 import { readCross } from './cross'
 import { PointGrid } from './grid'
 
@@ -120,8 +120,11 @@ function median(sizes: Float32Array, rows: number): number {
  *  A pair is handled by the larger of its two rows (of two of one size, by the later one), which looks as far as its
  *  own reach: no pair in reach is further apart than that, so every pair is found once.
  *
+ *  Two rows of which one is more than `contrast` times as large as the other do not vote for each other: the lattice
+ *  of the large one says nothing about where small ones lie in it, and would heap them up on its places.
+ *
  *  What is returned is valid until the next call. */
-export function latticeVotes(cloud: Cloud): Float64Array {
+export function latticeVotes(cloud: Cloud, contrast = Infinity): Float64Array {
   const rows = cloud.rows
   const { count, positions: p, normals: n, axes, sizes, kinds, magnets, sides, sideCount } = cloud
   if (sums.length < rows * 3) sums = new Float64Array(rows * 3)
@@ -166,7 +169,7 @@ export function latticeVotes(cloud: Cloud): Float64Array {
   const visit = (j: number): void => {
     if (j === i) return
     const hj = sizes[j]
-    if (!(hj < hi || (hj === hi && j < i))) return
+    if (!(hj < hi || (hj === hi && j < i)) || hj * contrast < hi) return
     const other = j < count && kinds[j] === KIND.FREE
     if (!moves && !other) return
     const o = j * 3, dx = p[o] - px, dy = p[o + 1] - py, dz = p[o + 2] - pz
@@ -185,19 +188,32 @@ export function latticeVotes(cloud: Cloud): Float64Array {
   return out
 }
 
+/** Whether anything is merged in this run: only there are cubes next to each other of so different sizes. */
+const merged = new WeakMap<Float32Array, boolean>()
+function merges({ paint: { merge } }: RunContext): boolean {
+  let known = merged.get(merge)
+  if (known === undefined) merged.set(merge, known = merge.some(size => size > 0))
+  return known
+}
+
 /** A round of the lattice: every free cube goes a part of the way to where its neighbours want it, all of them from
  *  the cloud as it was before the round, and is put back on the surface. The part is K.STEP for K.FULL_ROUNDS rounds
  *  and shrinks by K.DECAY a round after that, so the cloud freezes. Returns the furthest that a cube really moved, as
  *  measured when it is back on the surface, and 0 if no cube moved by K.REST of its side. */
 function lattice(ctx: RunContext, cloud: Cloud, round: number): number {
   const { field } = ctx
-  const { count, positions: p, normals: n, axes, sizes, kinds } = cloud
-  const votes = latticeVotes(cloud)
+  const { count, positions: p, normals: n, axes, sizes, kinds, mirrorRep, flips, onPlane } = cloud
+  const votes = latticeVotes(cloud, merges(ctx) ? K.MERGE_CONTRAST : Infinity)
   const over = round - K.FLOW_ROUNDS - K.FULL_ROUNDS
   const step = over <= 0 ? K.STEP : K.STEP * Math.pow(K.DECAY, over)
+  const planes = mirrorPlanes(ctx.guides.mirror)
   let furthest = 0, part = 0
   for (let i = 0; i < count; i++) {
     if (kinds[i] !== KIND.FREE) continue
+    // In a symmetric cloud an image does not go by its own votes: it is put where its cube goes, below. And a cube
+    // whose image cannot move stays on its place.
+    const mirrored = planes !== null && mirrorRep[i] !== 0
+    if (mirrored && mirrorRep[i] !== i + 1) continue
     const o = i * 3, weight = votes[o + 2]
     if (!(weight > 0)) continue
     let ma = (step * votes[o]) / weight, mb = (step * votes[o + 1]) / weight
@@ -207,13 +223,44 @@ function lattice(ctx: RunContext, cloud: Cloud, round: number): number {
     const nx = n[o], ny = n[o + 1], nz = n[o + 2], ux = axes[o], uy = axes[o + 1], uz = axes[o + 2]
     const vx = ny * uz - nz * uy, vy = nz * ux - nx * uz, vz = nx * uy - ny * ux
     const ox = p[o], oy = p[o + 1], oz = p[o + 2]
+    let tx = ox + ma * ux + mb * vx, ty = oy + ma * uy + mb * vy, tz = oz + ma * uz + mb * vz
+    // A cube on a mirror plane stays on it.
+    if (mirrored && onPlane[i] !== 0 && planes) {
+      if (onPlane[i] & 1) tx = planes[0]
+      if (onPlane[i] & 2) ty = planes[1]
+      if (onPlane[i] & 4) tz = planes[2]
+    }
     // A cube that finds no surface on its side stays where it is.
-    if (!field.closestFacing(ox + ma * ux + mb * vx, oy + ma * uy + mb * vy, oz + ma * uz + mb * vz, nx, ny, nz, hit,
-      FACING)) continue
+    if (!field.closestFacing(tx, ty, tz, nx, ny, nz, hit, FACING)) continue
     land(ctx, cloud, i)
     const dx = p[o] - ox, dy = p[o + 1] - oy, dz = p[o + 2] - oz, moved = Math.sqrt(dx * dx + dy * dy + dz * dz)
     if (moved > furthest) furthest = moved
     if (moved / sizes[i] > part) part = moved / sizes[i]
+  }
+
+  // The images: each where its cube is now, mirrored, and back on the surface on its own side, with the axis of its
+  // cube mirrored. An image that finds no surface there stays where it is.
+  if (planes) {
+    for (let i = 0; i < count; i++) {
+      const first = mirrorRep[i] - 1
+      if (first < 0 || first === i || kinds[i] !== KIND.FREE) continue
+      const o = i * 3, r = first * 3, mask = flips[i]
+      let x = p[r], y = p[r + 1], z = p[r + 2], nx = n[r], ny = n[r + 1], nz = n[r + 2]
+      let ux = axes[r], uy = axes[r + 1], uz = axes[r + 2]
+      if (mask & 1) { x = 2 * planes[0] - x; nx = -nx; ux = -ux }
+      if (mask & 2) { y = 2 * planes[1] - y; ny = -ny; uy = -uy }
+      if (mask & 4) { z = 2 * planes[2] - z; nz = -nz; uz = -uz }
+      const ox = p[o], oy = p[o + 1], oz = p[o + 2]
+      if (!field.closestFacing(x, y, z, nx, ny, nz, hit, FACING)) continue
+      land(ctx, cloud, i)
+      const along = ux * n[o] + uy * n[o + 1] + uz * n[o + 2]
+      ux -= along * n[o]; uy -= along * n[o + 1]; uz -= along * n[o + 2]
+      const length = Math.sqrt(ux * ux + uy * uy + uz * uz)
+      if (length > 1e-6) { axes[o] = ux / length; axes[o + 1] = uy / length; axes[o + 2] = uz / length }
+      const dx = p[o] - ox, dy = p[o + 1] - oy, dz = p[o + 2] - oz, moved = Math.sqrt(dx * dx + dy * dy + dz * dz)
+      if (moved > furthest) furthest = moved
+      if (moved / sizes[i] > part) part = moved / sizes[i]
+    }
   }
   return part < K.REST ? 0 : furthest
 }

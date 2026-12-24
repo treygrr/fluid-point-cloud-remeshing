@@ -48,6 +48,8 @@ export interface Tool {
   onLeave?(context: ToolContext): void
   /** A press that ends without onUp: Escape, or the system took the pointer. */
   onCancel?(context: ToolContext): void
+  /** A key without Ctrl, Cmd or Alt, before the shortcuts of the tools get it. True when the tool has used it. */
+  onKey?(key: string, context: ToolContext): boolean
   onActivate?(context: ToolContext): void
   onDeactivate?(context: ToolContext): void
 }

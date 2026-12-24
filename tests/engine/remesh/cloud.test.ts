@@ -91,7 +91,7 @@ function dabbed(
   const none = new Float32Array(field.vertexCount)
   const paint: PaintFields = {
     strokes: [], density: kind === 'density' ? values : none, magnetism: kind === 'magnetism' ? values : none,
-    direction: new Float32Array(field.vertexCount * 2),
+    direction: new Float32Array(field.vertexCount * 2), merge: none,
   }
   return { ...ctx, paint, sizing: buildSizing(ctx.source, field, ctx.candidates, paint, ctx.params.density) }
 }

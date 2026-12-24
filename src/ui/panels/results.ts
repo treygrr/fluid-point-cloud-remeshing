@@ -62,6 +62,9 @@ export function resultSections(stats: Stats | null, resultStats: Stats | null, r
         ? { label: 'Ended', value: NONE, warn: false }      // each pass that comes in says why it would end there
         : run('Ended', s => STOPPED[s.stopped], undefined, s => s.stopped !== 'settled'),
       run('Passes', s => count(s.passes)),
+      run('Simulated', s => s.simulated === undefined ? 'All cubes' : `${count(s.simulated)} of ${count(s.points)} cubes`,
+        'The cubes that this run simulated. A run that follows a change by itself simulates only the cubes where '
+        + 'something changed, and leaves the others where they came to rest; Run simulates all of them.'),
       run('Last move', s => `${short(s.restMove)} % of a side`,
         'The furthest move of a cube in the last pass. The cloud is at rest under 0.5.'),
       run('Time', s => milliseconds(s.ms)),

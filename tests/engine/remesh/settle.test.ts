@@ -41,7 +41,10 @@ function contextFor(
     field, cross,
     candidates: untouched<Candidates>('candidates'), rank: untouched<Uint32Array>('rank'),
     lines: untouched<Lines>('lines'),
-    paint: { strokes: [], density: new Float32Array(vertices), magnetism, direction: new Float32Array(vertices * 2) },
+    paint: {
+      strokes: [], density: new Float32Array(vertices), magnetism, direction: new Float32Array(vertices * 2),
+      merge: new Float32Array(vertices),
+    },
     sizing: {
       share: new Float32Array(0), base: new Float32Array(0), spacing: new Float32Array(vertices).fill(spacing), fit: 0,
     },

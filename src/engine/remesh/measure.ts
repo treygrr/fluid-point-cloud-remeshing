@@ -37,7 +37,7 @@ export const measureQuads: MeasureQuads = (ctx, mesh, cubes) => {
 }
 
 /** The distance of the row that lies furthest from the model, in model units. */
-function furthestOff(source: { distanceTo(x: number, y: number, z: number): number }, p: Float32Array, rows: number): number {
+export function furthestOff(source: { distanceTo(x: number, y: number, z: number): number }, p: Float32Array, rows: number): number {
   let worst = 0
   for (let i = 0; i < rows * 3; i += 3) {
     const distance = source.distanceTo(p[i], p[i + 1], p[i + 2])

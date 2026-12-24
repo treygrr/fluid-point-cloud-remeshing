@@ -22,10 +22,11 @@ export const seed: Seed = (ctx, cloud) => {
 
   // Where nothing is painted the candidates of rank below ctx.targetCount are taken: the rank is a permutation, so
   // their number is exact. Under density paint the limit is the candidate's own share of all candidates.
-  const taken = new Uint8Array(total)
+  // In a merged area the share is less than that without any density paint.
+  const taken = new Uint8Array(total), plain = Math.fround(Math.min(1, Math.max(ctx.params.density / 100, 1 / Math.max(1, total))))
   let count = 0, first = 0
   for (let v = 0; v < total; v++) {
-    const limit = valueAt(candidates, paint.density, pins?.density, v) === 0
+    const limit = valueAt(candidates, paint.density, pins?.density, v) === 0 && !(sizing.share[v] < plain)
       ? ctx.targetCount : Math.min(total, Math.max(0, Math.round(total * sizing.share[v])))
     if (rank[v] < limit) { taken[v] = 1; count++ }
     if (rank[v] === 0) first = v

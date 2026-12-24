@@ -19,7 +19,7 @@ export interface TestHooks {
   mesh?(): Snapshot | null               // the result as shown; read it only
   start?(): Snapshot | null              // snapshot 0 of the run that is shown: the cloud on its vertices
   result?(): Snapshot | null             // the last final snapshot that has quads
-  setTool?(tool: PaintKind | null): void // null: no brush, the mouse turns the view
+  setTool?(tool: PaintKind | 'density-lower' | null): void // null: no brush, the mouse turns the view
   brush?(): { radius: number; strength: number }
   setBrush?(partial: { radius?: number; strength?: number }): void
   undo?(): void
@@ -38,14 +38,29 @@ export interface TestHooks {
   setPointMode?(on: boolean): void       // takes the tool in the hand, or puts it down
   pointSettled?(): Promise<void>         // resolves when the vertices and the values shown are those of the store
   vertices?(): { count: number; modelVertices: number } | null     // the vertices that can be selected
-  selectPoint?(point: Vec3 | null): void // the vertex nearest to a place; null for none
-  /** The selected vertex: where it is, whether a point starts on it in the run shown, and its values. */
+  selectPoint?(point: Vec3 | null): void // the point whose square is nearest to a place; null for none
+  /** The selected point by the vertex that it starts on: where that is, whether a point starts on it in the run
+   *  shown, and its values. `mirrored` has the vertices that its mirror images start on. */
   point?(): { vertex: number; position: Vec3; filled: boolean; starts: boolean | null; values: PaintAt | null;
               angle: number; mirrored: Vec3[] } | null
-  setPoint?(kind: PaintKind, amount: number, angle?: number): void  // sets a value of the selected vertex
-  resetPoint?(kind: PaintKind): void
-  /** What the viewport has drawn for the point edit and the symmetry. */
-  pointDrawn?(): { dots: number; marks: number; rings: number; crosses: boolean; planes: number }
+  setPoint?(kind: Exclude<PaintKind, 'merge'>, amount: number, angle?: number): void  // sets a value of the selected vertex
+  resetPoint?(kind: Exclude<PaintKind, 'merge'>): void
+  /** What the viewport has drawn for the point edit and the symmetry. `rings` counts every point that is ringed,
+   *  `outlines` those of them that are squares of the cloud; `dots` is 0: none is drawn on the vertices. `cubes`
+   *  says whether the cubes are drawn. */
+  pointDrawn?(): { dots: number; marks: number; rings: number; crosses: boolean; planes: number; outlines?: number;
+                   cubes?: boolean }
+  /** The selected point as it is drawn: the row of its square in the snapshot shown (-1 when no point starts on its
+   *  vertex in this run), where that square lies, and the same of its mirror images. */
+  pointSquare?(): { row: number; position: Vec3; size: number; mirrored: { row: number; position: Vec3 }[] } | null
+  /** The cloud itself is made symmetric across the mirrors that are on: a setting of a run. */
+  setMirrorCloud?(on: boolean): void
+  mirrorCloud?(): boolean
+  // Seams and flow.
+  setLineTool?(id: 'seam' | 'loop' | 'flow' | null): void
+  linesDrawn?(): { lines: number; handles: number }
+  /** The places of the handles of the loop that is being changed, and how it is turned. */
+  loop?(): { id: string; turn: number; handles: Vec3[] } | null
 }
 
 declare global {

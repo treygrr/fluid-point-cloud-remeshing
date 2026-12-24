@@ -27,6 +27,10 @@ export const K = {
   JUMP: 4,
   THROUGH_DOT: 0.2,
   PIN_REACH: 0.5,                    // of the spacing of the candidates: how near a set value lies to its vertex
+  MIRROR_SNAP: 1 / 3,                // of h: a place this near to a mirror plane is put on it
+  MIRROR_STEEP: 0.7,                 // a surface whose normal leans on the mirror axis by more lies along the plane
+  MIRROR_OFF: 0.5,                   // of h: a mirror image that lands further from where it should is left out
+  MIRROR_NEAR: 0.5,                  // of h: and one that lands this near to another place
   // 2.6 cross field
   CURVATURE_PULL: 0.3,
   ANISOTROPY_MIN: 0.3,
@@ -52,6 +56,7 @@ export const K = {
   LOOKS: [1, 1.4, 2] as readonly number[],   // of h
   // 2.10 settle
   FLOW_ROUNDS: 8,
+  MERGE_CONTRAST: 4,                 // with merged areas: cubes of more different sizes do not pull on each other
   REACH: 1.6,                        // of h
   STEP: 0.5,
   FULL_ROUNDS: 24,
@@ -68,6 +73,14 @@ export const K = {
   CREASE_COS: 0.766044443118978,     // 40 degrees
   BORDER_WEIGHT: 0.05,
   GREEDY_MIN: 0.1,
+  // 2.13 an incremental run
+  LOCAL_PAD: 1.5,                    // of h: a row this near to a place that changed is simulated again
+  LOCAL_MASK: 1.25,                  // of h: a new place lies this near to where a row was taken away
+  LOCAL_RIM: 3.2,                    // of h: the rows at rest this far around stand as neighbours (twice REACH)
+  LOCAL_TURN: 3,                     // degrees: a direction that turned by less has not changed
+  LOCAL_SCALE: 1.25,                 // the places of a part are laid at c divided by this at the least
+  LOCAL_FIRM: 2,                     // what giving up a pair of the run before costs a path of the pairing, in weights
+  LOCAL_MOST: 0.5,                   // of the cubes: with more of them to simulate, the run is a whole one
 } as const
 
 /** Snapshot.kinds and Cloud.kinds. */
@@ -167,7 +180,7 @@ export interface Lines {
   readonly chainClosed: Uint8Array      // per chain
   readonly chainLength: Float64Array    // per chain
 }
-export type BuildLines = (source: PreparedSource, candidates: Candidates) => Lines
+export type BuildLines = (source: PreparedSource, candidates: Candidates, dropped?: Uint8Array | null) => Lines
 
 /** What the strokes paint, per vertex of F (2.5). Never written after it is returned. */
 export interface PaintFields {
@@ -175,6 +188,7 @@ export interface PaintFields {
   readonly density: Float32Array        // -1 to 1
   readonly magnetism: Float32Array      // -1 to 1
   readonly direction: Float32Array      // 2 per vertex: z in the vertex's basis, |z| <= 1
+  readonly merge: Float32Array          // the size of a merged point there, model units; 0 where nothing is merged
 }
 /** The values that are set on single vertices (2.5), per candidate. They are not part of the fields of F: a run reads
  *  them in place of what is painted at the candidate. */
@@ -193,8 +207,10 @@ export type PaintStrokes = (source: PreparedSource, field: FieldSurface, strokes
 /** The fields of one kind as the page shows them. */
 export type ShowPaint = (field: FieldSurface, paint: PaintFields, kind: PaintKind) => PaintValues
 
-/** The cross field: xyz per vertex of F, a unit tangent meant up to quarter turns (2.6). */
-export type BuildCross = (source: PreparedSource, field: FieldSurface, lines: Lines, paint: PaintFields) => Float32Array
+/** The cross field: xyz per vertex of F, a unit tangent meant up to quarter turns (2.6). With seams, `rest` is the
+ *  field without them: it stays wherever they do not reach (2.15). */
+export type BuildCross = (source: PreparedSource, field: FieldSurface, lines: Lines, paint: PaintFields,
+  seams?: Seams | null, rest?: Float32Array | null) => Float32Array
 /** The axis at a hit on F, in the plane of the normal (nx, ny, nz): three numbers to out[at..at+2]. */
 export type ReadCross = (field: FieldSurface, cross: Float32Array, hit: SurfaceHit, nx: number, ny: number, nz: number,
   out: Float32Array | Float64Array, at: number) => void
@@ -210,6 +226,21 @@ export type BuildSizing = (source: PreparedSource, field: FieldSurface, candidat
   density: number, pins?: Pins | null) => Sizing
 
 /** What every step receives. Made once per run by prepareContext() in context.ts; steps do not change it. */
+/** A line drawn by hand, as short straight segments on the surface (2.15). */
+export interface SeamLine {
+  readonly key: string                  // equal only for equal lines
+  readonly base: number                 // a row on its segment k has lineEdge = edges.count + base + k
+  readonly count: number                // points; a closed line has as many segments, an open one fewer by one
+  readonly closed: boolean
+  readonly breaks: Int32Array           // points where it turns sharply, rising: a cube stands in each
+  readonly radius: number               // how far it turns the cross field, model units
+  readonly points: Float64Array         // xyz, on the surface
+  readonly normals: Float32Array        // xyz
+  readonly triangles: Int32Array        // the triangle of F under each point, and its three weights there
+  readonly weights: Float32Array
+}
+export interface Seams { readonly seams: readonly SeamLine[]; readonly flows: readonly SeamLine[]; readonly key: string }
+
 export interface RunContext {
   readonly source: PreparedSource
   readonly params: Params
@@ -227,6 +258,8 @@ export interface RunContext {
   readonly paint: PaintFields
   readonly cross: Float32Array
   readonly sizing: Sizing
+  /** The lines drawn by hand; null or missing when there are none. */
+  readonly seams?: Seams | null
   /** What is set on single vertices; null or missing when nothing is. */
   readonly pins?: Pins | null
 }
@@ -257,6 +290,11 @@ export class Cloud {
   lineAt = new Float32Array(0)         // where on it, 0 at the vertex of lower id to 1
   lineVertex = new Int32Array(0)       // the model vertex of a CORNER row, else -1
   triangles = new Int32Array(0)        // the triangle of F under the row, -1 if not known
+  // A symmetric cloud (2.9, "Mirrored"): 0 for a row that goes its own way; r + 1 for a cube that is the image of
+  // cube r, or is r itself and has images; -1 for a cube that stays on its place, because its image cannot move.
+  mirrorRep = new Int32Array(0)
+  flips = new Uint8Array(0)            // of an image: the axes it is mirrored across, a bit each (1 x, 2 y, 4 z)
+  onPlane = new Uint8Array(0)          // of a cube with images, or its own image: the mirror planes it lies on
   private capacity = 0
 
   get rows(): number { return this.count + this.added }
@@ -278,6 +316,15 @@ export class Cloud {
     this.added = added
   }
 
+  /** Makes row `to` of this cloud what row `row` of another cloud is: every column of it. Both rows must exist. */
+  take(from: Cloud, row: number, to: number): void {
+    const theirs = from.columns(), ours = this.columns()
+    for (let k = 0; k < ours.length; k++) {
+      const [source, width] = theirs[k], target = ours[k][0]
+      for (let i = 0, a = row * width, b = to * width; i < width; i++) target[b + i] = source[a + i]
+    }
+  }
+
   private clear(from: number, to: number): void {
     for (const [column, width] of this.columns()) column.fill(0, from * width, to * width)
   }
@@ -285,7 +332,8 @@ export class Cloud {
   private columns(): [Float32Array | Uint32Array | Int32Array | Uint8Array, number][] {
     return [[this.positions, 3], [this.normals, 3], [this.origins, 1], [this.starts, 3], [this.goals, 3],
       [this.sizes, 1], [this.axes, 3], [this.kinds, 1], [this.magnets, 1], [this.sides, 9], [this.sideCount, 1],
-      [this.lineEdge, 1], [this.lineAt, 1], [this.lineVertex, 1], [this.triangles, 1]]
+      [this.lineEdge, 1], [this.lineAt, 1], [this.lineVertex, 1], [this.triangles, 1], [this.mirrorRep, 1],
+      [this.flips, 1], [this.onPlane, 1]]
   }
 
   private reserve(rows: number): void {
@@ -302,8 +350,21 @@ export class Cloud {
     this.magnets = grown(this.magnets, 1); this.sides = grown(this.sides, 9); this.sideCount = grown(this.sideCount, 1)
     this.lineEdge = grown(this.lineEdge, 1); this.lineAt = grown(this.lineAt, 1)
     this.lineVertex = grown(this.lineVertex, 1); this.triangles = grown(this.triangles, 1)
+    this.mirrorRep = grown(this.mirrorRep, 1); this.flips = grown(this.flips, 1); this.onPlane = grown(this.onPlane, 1)
     this.capacity = rows
   }
+}
+
+/** The mirror planes of a run as three numbers, NaN for an axis without one; null when there is none at all. */
+export function mirrorPlanes(mirror: readonly (number | null)[] | undefined | null): Float64Array | null {
+  if (!mirror) return null
+  const planes = new Float64Array(3).fill(NaN)
+  let any = false
+  for (let a = 0; a < 3; a++) {
+    const at = mirror[a]
+    if (typeof at === 'number' && Number.isFinite(at)) { planes[a] = at; any = true }
+  }
+  return any ? planes : null
 }
 
 /** The cubes as the page draws them: copies. Added places are not in it; quads is empty. */
@@ -359,15 +420,22 @@ export interface WorkMesh {
 export type Triangulate = (ctx: RunContext, cloud: Cloud) => Generator<string, WorkMesh>
 
 /** The result of joining. mesh: rows 0 .. cloud.count-1 are the cubes bit for bit; then every other vertex. */
-export interface Joined { mesh: Snapshot; dropped: number; splitParts: number }
+export interface Joined {
+  mesh: Snapshot; dropped: number; splitParts: number
+  /** The pairs of triangles between four rows of the cloud, four rows each, as they were before the repair: what
+   *  the join of an incremental run (2.13) is given as `prior`. */
+  pairs?: Uint32Array
+}
 
 /** Pair, repair (2.11): quads only from any WorkMesh that is an oriented manifold with border.
  *  Must: leave no triangle; never remove a pair from the graph, only weigh it.
  *  Must not: move a cube. */
-export type Pair = (ctx: RunContext, cloud: Cloud, work: WorkMesh) => Generator<string, Joined>
+export type Pair = (ctx: RunContext, cloud: Cloud, work: WorkMesh, prior?: Uint32Array) => Generator<string, Joined>
 
-/** Triangulate, then Pair. */
-export type Join = (ctx: RunContext, cloud: Cloud) => Generator<string, Joined>
+/** Triangulate, then Pair. `prior` (2.13): pairs of the run before, four rows of the cloud each, all of them rows
+ *  that lie where they lay. Where the two triangles of such a pair are there again, they are paired first. Without
+ *  it nothing is different. */
+export type Join = (ctx: RunContext, cloud: Cloud, prior?: Uint32Array) => Generator<string, Joined>
 
 /** The measured figures of the cloud as it is.
  *  Must not: change the cloud. */

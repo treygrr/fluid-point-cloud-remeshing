@@ -16,17 +16,37 @@ export interface Params {
  *  null for no plane across it. */
 export type Mirror = [number | null, number | null, number | null]
 
+/** How a loop around the model was made: a cut through the model at a place, turned about the normal there, and moved
+ *  sideways at its handles. */
+export interface Ring {
+  at: Vec3                   // the place that was clicked, on the surface
+  normal: Vec3               // the normal there
+  axis: Vec3                 // a unit tangent there: with no turn the cut runs along it
+  turn: number               // degrees about the normal
+  /** Where along the loop a handle is, 0 to 1 from `at`, and how far the loop is moved sideways there, model units. */
+  handles: { along: number; offset: number }[]
+}
+
 /** A stroke of paint on the surface of the model, or a value set on one vertex (`single`). */
 export interface Stroke {
   id: string
   // What it changes: how many points there are, how sticky they are, or which way they line up. The direction is
-  // the one the stroke was drawn in.
-  kind: 'density' | 'magnetism' | 'direction'
+  // the one the stroke was drawn in. Merge: points under it that lie closer together than the brush is wide become
+  // one, and so do the fine creases there. Seam and flow are lines, not paint: a row of cubes lies on a seam and no
+  // quad across it; along a flow, and fading out to `radius` beside it, the rows run its way.
+  kind: 'density' | 'magnetism' | 'direction' | 'merge' | 'seam' | 'flow'
   points: number[]           // xyz triples on the source surface, in the order they were drawn
   radius: number             // of the brush, percent of D
   // -1 to 1. Density and magnetism: above 0 adds, below 0 takes away. Direction: above 0 lays the direction of the
-  // stroke, below 0 erases painted direction.
+  // stroke, below 0 erases painted direction. Merge: above 0 merges, below 0 erases that; how far makes no difference.
   amount: number
+  /** Density and magnetism: the stroke only erases. It brings what is painted back towards 0 and never past it, so an
+   *  amount below 0 takes from what was added, and one above 0 from what was taken away; the rest stays as it is. */
+  erase?: boolean
+  /** A seam or flow that ends where it begins. `points` does not repeat the first one. */
+  closed?: boolean
+  /** What the page keeps to change a loop later. The engine does not look at it. */
+  ring?: Ring
   /** Symmetry: the stroke is laid as it is and as its mirror images in these planes, all of them as one stroke: a
    *  vertex takes from the nearest of them, once. */
   mirror?: Mirror
@@ -37,9 +57,16 @@ export interface Stroke {
    *  no direction. The last one in the list counts. `radius` and `mirror` are not looked at. */
   single?: boolean
 }
-export interface Guides { strokes: Stroke[] }
+export interface Guides {
+  strokes: Stroke[]
+  /** Makes the cloud symmetric: per axis the place of a mirror plane across it, or null. The rows of the side
+   *  where the coordinate is larger are laid on the other side as their mirror images, and the cubes of the two
+   *  sides stay images of each other while they settle. Lines, corners and held cubes stay as they are. */
+  mirror?: Mirror
+}
 
-export type PaintKind = Stroke['kind']
+/** The kinds that are paint: they have a value everywhere on the model. */
+export type PaintKind = Exclude<Stroke['kind'], 'seam' | 'flow'>
 
 /** The surface that paint is shown on: the model cut to edges of about 1% of D. The same for a model whatever is
  *  painted. */
@@ -94,6 +121,9 @@ export interface Snapshot {
   axes: Float32Array         // xyz per row: a unit tangent, one axis of the cube. The other is normal x axis
   kinds: Uint8Array          // 0 free, 1 on a line, 2 on a corner, 3 held on its vertex, 4 added by joining
   quads: Uint32Array         // four rows of `points` per quad, wound as the model. Empty until the final snapshot
+  /** In snapshot 0 of an incremental run only: xyz per cube, the vertex that it starts on. There the cubes that are
+   *  kept lie where they came to rest, not on their vertices, so `points` does not say where a cube started. */
+  starts?: Float32Array
 }
 
 export interface Stats {
@@ -120,6 +150,8 @@ export interface Stats {
   folded: number             // quads that face against the model
   splitParts: number         // parts whose faces had to be split to stay quads only; 0 unless a bug
   msFields: number; msPlan: number; msSettle: number; msJoin: number
+  /** An incremental run only: the cubes that it simulated. Every other cube is where the run before left it. */
+  simulated?: number
 }
 
 // The stages a run reports are, in order: Reading the Surface, Finding Long Gaps, Ordering the Vertices, Reading the
@@ -128,9 +160,19 @@ export type RunEvent =
   | { kind: 'progress'; stage: string; fraction: number }
   | { kind: 'snapshot'; pass: number; final: boolean; mesh: Snapshot; stats: Stats }
 
+/** How a run is made. */
+export interface RunOptions {
+  /** Build on the last run of the session that came to its end: simulate only the cubes where something changed
+   *  since, and keep every other cube where it came to rest. The run is a whole one all the same when there is no
+   *  such run, when the model, the density, the settings of the long gaps or the mirror planes are others, or when
+   *  more than half of the cubes changed. Without it every run is a whole one, and the same input gives the same
+   *  result bit for bit. */
+  incremental?: boolean
+}
+
 export interface Session {
   loadSource(input: SourceInput, onProgress?: (stage: string, fraction: number) => void): Promise<SourceInfo>
-  run(params: Params, guides: Guides, signal?: { cancelled: boolean }): AsyncGenerator<RunEvent>
+  run(params: Params, guides: Guides, signal?: { cancelled: boolean }, options?: RunOptions): AsyncGenerator<RunEvent>
   current(): { mesh: Snapshot; stats: Stats } | null
   exportObj(): string
   dispose(): void

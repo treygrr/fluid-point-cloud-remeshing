@@ -136,6 +136,19 @@ describe('strokes to paint, on the blob', () => {
     }
   })
 
+  it('an eraser brings paint back to nothing and never past it, and leaves the paint of the other side alone', () => {
+    const m = model(torus()), at = Array.from(m.field.positions.subarray(0, 3)), erase = true
+    for (const side of [1, -1]) {
+      const laid = stroke('density', at, 0.5 * side, 6), once = paint(m, [laid]).density
+      expect(once.some(x => x !== 0)).toBe(true)
+      const half = paint(m, [laid, { ...stroke('density', at, -0.25 * side, 6), erase }]).density
+      expect(Math.max(...half.map(Math.abs))).toBeCloseTo(0.25, 5)
+      // Harder than what lies there, and over bare surface around it: nothing is left, and nothing of the other side.
+      expect(paint(m, [laid, { ...stroke('density', at, -side, 9), erase }]).density.every(x => x === 0)).toBe(true)
+      expect(paint(m, [laid, { ...stroke('density', at, side, 9), erase }]).density).toEqual(once)
+    }
+  })
+
   it('a stroke and then the same stroke with the opposite amount leave nothing, to the last bit', () => {
     const line = arc(24)
     for (const kind of ['density', 'magnetism'] as const) {

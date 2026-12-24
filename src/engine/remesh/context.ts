@@ -11,6 +11,8 @@ import {
 } from './contract'
 import { buildCross } from './cross'
 import type { PointGrid } from './grid'
+import { mergeLines } from './merge'
+import { buildSeams, newNumbers, type SeamNumbers } from './seams'
 import { buildLines } from './lines'
 import { paintStrokes } from './paint'
 import { buildPins, nearestVertex, paintAtVertex, vertexGrid } from './pins'
@@ -26,12 +28,14 @@ export interface ContextCache {
   grid: PointGrid | null; gridFor: Candidates | null
   paint: PaintFields | null
   crossKey: string; cross: Float32Array | null
+  restKey: string; rest: Float32Array | null       // the cross field without the seams and flows, while there are some
+  seamNumbers: SeamNumbers
 }
 
 export function newCache(): ContextCache {
   return {
     source: null, field: null, gapKey: '', candidates: null, rank: null, lines: null, grid: null, gridFor: null,
-    paint: null, crossKey: '', cross: null,
+    paint: null, crossKey: '', cross: null, restKey: '', rest: null, seamNumbers: newNumbers(),
   }
 }
 
@@ -54,7 +58,7 @@ const planeOf = (mirror: Mirror | undefined, axis: number): number => {
 
 function sameStroke(a: Stroke, b: Stroke): boolean {
   if (a.id !== b.id || a.kind !== b.kind || a.radius !== b.radius || a.amount !== b.amount) return false
-  if (!a.single !== !b.single) return false
+  if (!a.single !== !b.single || !a.erase !== !b.erase || !a.closed !== !b.closed) return false
   for (let axis = 0; axis < 3; axis++) if (!Object.is(planeOf(a.mirror, axis), planeOf(b.mirror, axis))) return false
   if (a.points.length !== b.points.length) return false
   for (let i = 0; i < a.points.length; i++) if (a.points[i] !== b.points[i]) return false
@@ -103,7 +107,7 @@ export function candidatesOf(source: PreparedSource, params: Params, cache: Cont
   if (cache.gapKey === gapKey && cache.candidates && cache.lines) return cache.candidates
   const candidates = buildCandidates(source, field, params.fillGaps, gapLength)
   cache.gapKey = gapKey; cache.candidates = candidates; cache.lines = buildLines(source, candidates)
-  cache.rank = null; cache.crossKey = ''; cache.cross = null
+  cache.rank = null; cache.crossKey = ''; cache.cross = null; cache.restKey = ''; cache.rest = null
   return candidates
 }
 
@@ -153,7 +157,7 @@ export function* prepareContext(
     // The rank and the cross field were made for the candidates and the lines that are now replaced.
     if (ours()) {
       cache.gapKey = gapKey; cache.candidates = candidates; cache.lines = lines
-      cache.rank = null; cache.crossKey = ''; cache.cross = null
+      cache.rank = null; cache.crossKey = ''; cache.cross = null; cache.restKey = ''; cache.rest = null
     }
   }
   const held = (): boolean => ours() && cache.candidates === candidates
@@ -171,12 +175,24 @@ export function* prepareContext(
   if (!(ours() && paintHeld)) yield 'Reading the Paint'
   const paint = ours() ? paintOf(source, strokes, cache) : paintStrokes(source, field, strokes, null)
 
-  const crossKey = `${gapKey}${directionKey(strokes)}`
+  const seams = buildSeams(source, field, strokes, guides.mirror, cache.seamNumbers)
+  const crossKey = `${gapKey}${directionKey(strokes)}${seams ? seams.key : ''}`
   const crossHeld = (): boolean => held() && cache.crossKey === crossKey && cache.cross !== null
   if (!crossHeld()) yield 'Laying Directions'
   let cross = crossHeld() ? cache.cross : null
   if (!cross) {
-    cross = buildCross(source, field, lines, paint)
+    // With seams or flows the field without them comes first: it stays wherever they do not reach.
+    const restKey = `${gapKey}${directionKey(strokes)}`
+    let rest: Float32Array | null = null
+    if (seams) {
+      rest = held() && cache.restKey === restKey ? cache.rest : null
+      if (!rest) {
+        rest = cache.crossKey === restKey && held() && cache.cross ? cache.cross : buildCross(source, field, lines, paint, null)
+        if (held()) { cache.restKey = restKey; cache.rest = rest }
+        yield 'Laying Directions'
+      }
+    }
+    cross = buildCross(source, field, lines, paint, seams, rest)
     if (held()) { cache.crossKey = crossKey; cache.cross = cross }
   }
 
@@ -187,7 +203,7 @@ export function* prepareContext(
     source, params, guides,
     percentOfD: source.diagonal / 100, percentOfS: source.area / 100,
     targetCount: pointsFor(candidates.count, params.density),
-    field, candidates, rank, lines, paint, cross, pins,
+    field, candidates, rank, lines: mergeLines(source, candidates, lines, paint.merge), paint, cross, pins, seams,
     sizing: buildSizing(source, field, candidates, paint, params.density, pins),
   }
 }

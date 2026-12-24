@@ -5,7 +5,7 @@
 //
 // The cubes are not moved here: a cube is told where to go, and settle takes it there. The cloud is written only at
 // the very end, in one go, so a run that is cancelled during the plan still has the cloud of its start.
-import { K, KIND, NO_ORIGIN, type Cloud, type Plan, type RunContext } from './contract'
+import { K, KIND, NO_ORIGIN, mirrorPlanes, type Cloud, type Plan, type RunContext } from './contract'
 import { matching, matchPlaces } from './matching'
 import { PLANNING, PlaceLayer, type Places } from './places'
 
@@ -28,11 +28,14 @@ export function* planPlaces(ctx: RunContext, cloud: Cloud): Generator<string, Pl
   // The number: c is made larger where the growth gave too many places and smaller where it gave too few. Kept is
   // the growth with the fewest places that still has room for what the spacing asks for; if none has, the one with
   // the most.
-  const target = Math.max(1, ctx.sizing.fit)
+  const target = Math.max(1, ctx.sizing.fit), planes = mirrorPlanes(ctx.guides.mirror)
   let kept: Places | null = null, scale = 1
   for (let growth = 0; growth < K.GROWTHS; growth++) {
     if (growth > 0) yield PLANNING
-    const places = yield* layer.grow(scale), laid = places.count
+    let places = yield* layer.grow(scale)
+    // A symmetric cloud: the places of one side, and their images on the other. They are counted as they then are.
+    if (planes) places = yield* layer.mirrored(places, planes)
+    const laid = places.count
     if (!kept || (laid >= target ? kept.count < target || laid < kept.count : laid > kept.count)) kept = places
     if (laid === 0 || (laid >= target && laid - target <= K.COUNT_TOLERANCE * target)) break
     scale *= Math.sqrt(laid / target)
@@ -54,7 +57,7 @@ export const plan: Plan = function* (ctx, cloud) {
 /** Writes the plan to the cloud: every cube that has a place gets it as its goal, with the normals of the place, and
  *  is a cube of a line or a corner if its place is on one; every size is multiplied by c; the places without a cube
  *  follow the cubes as added rows. Positions and normals of the cubes stay as they are. */
-function write(cloud: Cloud, { places, placeOf }: Planned): void {
+export function write(cloud: Cloud, { places, placeOf }: Planned): void {
   const cubes = cloud.count, scale = places.scale
   let added = 0
   for (let g = 0; g < places.count; g++) if (places.cubes[g] < 0) added++
@@ -79,6 +82,24 @@ function write(cloud: Cloud, { places, placeOf }: Planned): void {
       cloud.kinds[i] = KIND.CORNER
       cloud.lineVertex[i] = places.vertices[g]
     }
+  }
+
+  // Mirrored places: the cubes of a place and of its images go together. That needs every one of them to be a cube;
+  // where one is a place that no cube took, which never moves, the cubes of the others stay on their places too.
+  const { twinOf } = places
+  cloud.mirrorRep.fill(0, 0, cloud.rows)
+  cloud.flips.fill(0, 0, cloud.rows)
+  cloud.onPlane.fill(0, 0, cloud.rows)
+  const whole = new Uint8Array(places.count)
+  for (let g = 0; g < places.count; g++) if (twinOf[g] === g) whole[g] = 1
+  for (let g = 0; g < places.count; g++) if (twinOf[g] >= 0 && places.cubes[g] < 0) whole[twinOf[g]] = 0
+  for (let g = 0; g < places.count; g++) {
+    const first = twinOf[g], cube = places.cubes[g]
+    if (first < 0 || cube < 0) continue
+    if (!whole[first]) { cloud.mirrorRep[cube] = -1; continue }
+    cloud.mirrorRep[cube] = places.cubes[first] + 1
+    cloud.flips[cube] = places.flips[g]
+    cloud.onPlane[cube] = places.onPlane[first]
   }
 
   // An added row lies where its place is and never moves. On a line or a corner it is a row of that kind, so that

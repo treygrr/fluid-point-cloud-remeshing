@@ -4,7 +4,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createSession } from '../../engine/pipeline'
 import type { Session, Stroke } from '../../engine/types'
-import { BRUSH_LIMITS, RUN_DELAY, parseBrush, useAppStore, useViewStore } from '../store'
+import { BRUSH_LIMITS, RUN_DELAY, STROKE_DELAY, parseBrush, useAppStore, useViewStore } from '../store'
 import type { AppStore } from '../store'
 import '../tools'
 import { activateTool, activeTool, toolForShortcut } from '../tools/registry'
@@ -38,23 +38,26 @@ beforeEach(() => {
 afterEach(() => useAppStore().$dispose())
 
 describe('strokes', () => {
-  it('a new stroke starts a run after RUN_DELAY, and strokes in quick succession start one', async () => {
+  it('a new stroke starts a run after STROKE_DELAY, and strokes in quick succession start one', async () => {
     const store = await loaded()
     expect(scripted.log).toEqual(['load cube', 'run 1 with 0 strokes'])
     const at = performance.now()
     store.addStroke(stroke('a'))
     expect(store.status).toBe('done')                     // not at once
-    await wait(RUN_DELAY / 2)
+    await wait(STROKE_DELAY / 2)
     store.addStroke(stroke('b'))
-    await wait(RUN_DELAY - 60)
+    await wait(STROKE_DELAY / 4)
     expect(scripted.began).toHaveLength(1)                // the second stroke put the run off
     await until(() => scripted.began.length === 2, 'the run after the strokes')
-    expect(scripted.began[1] - at).toBeGreaterThanOrEqual(RUN_DELAY * 1.5 - 5)
-    expect(scripted.began[1] - at).toBeLessThan(RUN_DELAY * 1.5 + 200)
+    expect(scripted.began[1] - at).toBeGreaterThanOrEqual(STROKE_DELAY * 1.5 - 5)
+    expect(scripted.began[1] - at).toBeLessThan(STROKE_DELAY * 1.5 + 200)
     expect(scripted.log.at(-1)).toBe('run 2 with 2 strokes')
     await until(() => store.status === 'done', 'its end')
     await wait(RUN_DELAY + 50)
     expect(scripted.began).toHaveLength(2)                // and no further one
+    // The run that follows a change by itself builds on the run before; the run that is asked for is a whole one.
+    await store.run()
+    expect(scripted.incremental).toEqual([false, true, false])
   })
 
   it('with Auto Run off a stroke waits for Run', async () => {
@@ -349,7 +352,11 @@ describe('the brush', () => {
   })
 
   it('quads and paint are shown unless switched off', () => {
-    expect(useViewStore().settings).toEqual({ source: true, cloud: true, quads: true, paint: true })
+    expect(useViewStore().settings).toEqual({
+      original: true, source: true, sourceEdges: false, sourceSmooth: false,
+      fluid: true, quads: true, edges: true, smooth: false, cloud: true, cubesWhenDone: false, kept: true,
+      paint: true, mirror: true, seams: true,
+    })
   })
 })
 

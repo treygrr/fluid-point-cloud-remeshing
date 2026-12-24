@@ -1,8 +1,9 @@
 <script setup lang="ts">
-// The point edit: one vertex is selected, and its values for the three brushes are shown and set (docs/DESIGN.md,
-// section 1, item 12). A slider shows what it would give while it is dragged, and sets it when it is let go.
+// The point edit: one point of the cloud is selected, by a click on its square, and its values for the three brushes
+// are shown and set (docs/DESIGN.md, section 1, item 12). A slider shows what it would give while it is dragged, and
+// sets it when it is let go.
 import { computed, reactive, watch } from 'vue'
-import type { PaintKind } from '../../engine/types'
+import type { PointKind } from '../store'
 import { count } from '../format'
 import { useAppStore } from '../store'
 import { BRUSHES as TOOLS } from '../tools/brush'
@@ -13,15 +14,15 @@ import { POINT_LINES } from './brushes'
 const store = useAppStore()
 
 type Field = 'density' | 'magnetism' | 'firmness' | 'angle'
-interface Row { field: Field; kind: PaintKind; label: string; min: number; max: number; unit: string }
+interface Row { field: Field; kind: PointKind; label: string; min: number; max: number; unit: string }
 const ROWS: readonly Row[] = [
-  { field: 'density', kind: 'density', label: TOOLS.density.label, min: -100, max: 100, unit: '%' },
+  { field: 'density', kind: 'density', label: 'Density', min: -100, max: 100, unit: '%' },
   { field: 'magnetism', kind: 'magnetism', label: TOOLS.magnetism.label, min: -100, max: 100, unit: '%' },
   { field: 'firmness', kind: 'direction', label: TOOLS.direction.label, min: 0, max: 100, unit: '%' },
   { field: 'angle', kind: 'direction', label: 'Angle', min: 0, max: 90, unit: '°' },
 ]
 
-/** What the engine says the vertex has, in the units of the panel: percent, and degrees. */
+/** What the engine says the point has, in the units of the panel: percent, and degrees. */
 const read = computed<Record<Field, number>>(() => {
   const values = store.pointValues
   const percent = (x: number): number => Math.round(x * 1000) / 10
@@ -30,7 +31,7 @@ const read = computed<Record<Field, number>>(() => {
     firmness: values ? percent(values.firmness) : 0, angle: Math.round(store.pointAngle * 10) / 10,
   }
 })
-/** What the controls show: what the vertex has, or what a slider that is being dragged says. */
+/** What the controls show: what the point has, or what a slider that is being dragged says. */
 const shown = reactive<Record<Field, number>>({ density: 0, magnetism: 0, firmness: 0, angle: 0 })
 const text = reactive<Record<Field, string>>({ density: '0', magnetism: '0', firmness: '0', angle: '0' })
 let dragged: Field | null = null
@@ -48,12 +49,13 @@ function showRead(): void {
 watch([read, () => store.point], showRead, { immediate: true })
 
 const on = computed(() => store.pointMode)
-const isSet = (kind: PaintKind): boolean => store.pointValues?.set[kind] ?? false
-const line = computed(() => !on.value ? POINT_LINES.off : !store.point ? POINT_LINES.none : POINT_LINES[store.pointKind])
+const isSet = (kind: PointKind): boolean => store.pointValues?.set[kind] ?? false
+const line = computed(() => !on.value ? POINT_LINES.off : store.point ? POINT_LINES[store.pointKind]
+  : store.snapshot ? POINT_LINES.none : POINT_LINES.noCloud)
 
-/** The value of a field as the store takes it. Turning the angle of a vertex that has no direction gives it one
+/** The value of a field as the store takes it. Turning the angle of a point that has no direction gives it one
  *  that holds fully. */
-function valuesFor(field: Field): { kind: PaintKind; amount: number; angle: number } {
+function valuesFor(field: Field): { kind: PointKind; amount: number; angle: number } {
   if (field === 'density' || field === 'magnetism') return { kind: field, amount: shown[field] / 100, angle: 0 }
   if (field === 'angle' && shown.firmness === 0) { shown.firmness = 100; text.firmness = '100' }
   return { kind: 'direction', amount: shown.firmness / 100, angle: shown.angle }
@@ -89,7 +91,7 @@ function onEnter(row: Row, event: Event): void {
   onType(row)
   ;(event.target as HTMLInputElement).blur()
 }
-function reset(kind: PaintKind): void {
+function reset(kind: PointKind): void {
   dragged = null
   store.resetPoint(kind)
 }
@@ -106,16 +108,18 @@ const starts = computed(() => store.pointStarts)
       @click="activateTool(on ? 'orbit' : POINT_TOOL)"
     >
       <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="pointTool.icon" /></svg>
-      <span class="name">Select a Vertex</span>
+      <span class="name">Select a Point</span>
       <kbd>{{ pointTool.shortcut.toUpperCase() }}</kbd>
     </button>
 
     <template v-if="on && store.point">
       <p class="which" data-point="vertex">
-        <b class="num">Vertex {{ count(store.point.vertex + 1) }}</b>
+        <b v-if="starts !== false" data-point="starts" class="starts yes">Point</b>
+        <b v-else data-point="starts" class="starts">No point</b>
+        <span class="num">starts on vertex {{ count(store.point.vertex + 1) }}{{ starts === false ? ' in this run' : '' }}</span>
         <span class="dim">{{ store.point.filled ? 'filled into a long gap' : 'of the model' }}</span>
-        <span v-if="starts !== null" class="starts" :class="{ yes: starts }" data-point="starts">
-          {{ starts ? 'a point starts here' : 'no point starts here' }}
+        <span v-if="store.pointMirrored.length" class="dim" data-point="mirrored">
+          + {{ store.pointMirrored.length === 1 ? 'its mirror image' : `${store.pointMirrored.length} mirror images` }}
         </span>
       </p>
       <div v-for="row in ROWS" :key="row.field" class="value" :class="{ shown: store.pointKind === row.kind }">
@@ -138,10 +142,10 @@ const starts = computed(() => store.pointStarts)
         </span>
         <button
           v-if="row.field !== 'angle'" class="btn small" :disabled="!isSet(row.kind)" :data-point-reset="row.kind"
-          title="Lets go of what is set on this vertex: it has what is painted there again" @click="reset(row.kind)"
+          title="Lets go of what is set on this point: it has what is painted there again" @click="reset(row.kind)"
         >Reset</button>
         <span v-else />
-        <i v-if="row.field !== 'angle'" class="pin" :class="{ set: isSet(row.kind) }" :data-point-set="row.kind" :title="isSet(row.kind) ? 'Set on this vertex' : 'As painted'" />
+        <i v-if="row.field !== 'angle'" class="pin" :class="{ set: isSet(row.kind) }" :data-point-set="row.kind" :title="isSet(row.kind) ? 'Set on this point' : 'As painted'" />
       </div>
     </template>
     <p class="line" :class="{ dim: !on }" data-role="point-line">{{ line }}</p>
@@ -176,7 +180,7 @@ button.name:hover { background: var(--panel-raised); }
 .box:focus-within { border-color: var(--accent); }
 .box input { flex: 1; width: 0; min-width: 0; padding: 0; background: none; border: 0; outline: 0; text-align: right; }
 .box span { font-size: 11px; }
-/* A small light at the left of a value that is set on the vertex itself. */
+/* A small light at the left of a value that is set on the point itself. */
 .pin { position: absolute; left: -7px; top: 10px; width: 5px; height: 5px; border-radius: 50%; }
 .pin.set { background: #ffd84a; }
 .line { min-height: 48px; margin: 6px 0 0; line-height: 16px; white-space: normal; user-select: text;

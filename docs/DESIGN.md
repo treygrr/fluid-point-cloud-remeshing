@@ -46,7 +46,8 @@ The goal is retopology: a new mesh of quads only, laid over a high-resolution mo
    only, for every model that loads: closed where the model is closed, with the model's holes, handles and borders and
    no others, faces turned as the model's are. That is what Export writes.
 7. **Three kinds of paint steer it**, each laid on with a brush that adds, or takes away with Ctrl, Cmd or Alt held:
-   - **density**: raises the share under the brush towards all of the vertices there, or lowers it towards none;
+   - **density**: raises the share under the brush towards all of the vertices there, or lowers it towards none,
+     with a brush of its own for each;
    - **magnetism**: how sticky the cubes are. A sticky cube stays on the vertex it started on and its neighbours line
      up with it; a loose cube gives way to its neighbours;
    - **direction**: which way the rows run, which is the way the stroke was drawn (and at right angles to it: a row
@@ -60,11 +61,86 @@ The goal is retopology: a new mesh of quads only, laid over a high-resolution mo
     its mirror images, and so is every value set on a vertex. The mirror of an axis is the plane across that axis
     through the middle of the model's box. A stroke and its images are one stroke: a vertex takes from the nearest
     of them, once, so paint is not laid double where a stroke crosses its own mirror.
-12. **Point edit mode.** One vertex is selected: any vertex the cloud may start on, of the model or filled into a
-    long gap. Its values for the three brushes are shown and can be set: density and magnetism from -100% to 100%,
-    and a direction with how firmly it holds. A value that is set belongs to that vertex alone and stays as it is
-    whatever is painted there, until it is reset.
+    **The cloud itself is made symmetric too** ("symmetrize the point cloud as well"; the switch Cloud beside X, Y and Z, on
+    from the start): a run is given the planes (`Guides.mirror`). The places of the side where the coordinate is
+    larger are laid on the other side as their mirror images (`PlaceLayer.mirrored`, `src/engine/remesh/places.ts`);
+    a place within a third of its size of a plane is put on the plane; and while the cubes settle, the cube of an
+    image is put where its cube goes, mirrored (`lattice` in `settle.ts`). Lines, corners and held cubes stay as
+    they are on both sides; a closed line is counted from where it crosses a plane, so its places are images too.
+    The cubes still start on vertices picked by rank, which are no images of each other: they are images from the
+    last round of the flow on. Where the model is not symmetric an image that finds no surface is left out and the
+    bare part is laid as in any run. This replaces the reading below that symmetry does not reach the result.
+    Measured at 30% across X, distance from a cube's image to the nearest cube, in sides, mean, and the share of
+    quads whose image is a quad: torus 0.000 and 85% (plain: 0.37 and 0%), capsule 0.000 and 91% (0.18, 40%),
+    cylinder 0.001 and 89% (0.25, 6%), tube 0.001 and 96% (0.04, 50%), plate 0.002 and 93% (0.13, 38%), cube 0.001
+    and 99.8%. The quads that are not images lie along the plane and at the few places that no cube took.
+    *Tests: `tests/engine/remesh/mirror.test.ts`.*
+12. **Point edit mode.** One point of the cloud is selected by a click on its square, as the squares are drawn on
+    the screen ("the rendered squares on the screen, not the original full size point cloud"): the cube nearest to
+    the click, on the side of the model that was clicked, within a square and a half. No dot is drawn on the
+    vertices of the model, and a click where no square is selects nothing. Its values for the three brushes are
+    shown and can be set: density and magnetism from -100% to 100%, and a direction with how firmly it holds. A
+    point is known by the vertex that it starts on, and what is set on it is kept on that vertex (a `single`
+    stroke, 2.5): so it is the same point in the next run, wherever its square comes to rest, and stays as it is
+    whatever is painted there, until it is reset. With symmetry on, the mirror images of a point are the points
+    whose squares lie where the images of its square are; what was set on them together stays together
+    (`set-7`, `set-7m1`: `groupOf` in `src/ui/tools/point.ts`). A point whose density was set to take it away has
+    no square: it is drawn on its vertex, and can be selected there to let the value go. While the point edit is
+    on the cubes are drawn whatever the view says.
 13. **Brushes go down to 0.1% of the model's size**, and the density of the cloud down to 0.1% of the vertices.
+14. **A run after a change simulates only what changed** ("It should cache the last simulation and simulate the
+    newely changed points vs the old"). The last run that came to its end is kept. The run that follows a stroke, a
+    value set on a point, undo, redo or a cleared list by itself builds on it: it finds the cubes where something
+    changed since, lets those start on their vertices again and simulates them, and leaves every other cube where
+    it came to rest, bit for bit (2.13). **So a result now depends on what was run before it**, not on the model,
+    the settings and the strokes alone: the same steps in the same order give the same result bit for bit, and
+    another order of steps may give another. **Undo and redo give back the mesh that was there**, bit for bit: the
+    last twelve runs are kept, and a run that is asked for what one of them was asked for gets its result (2.13). **Run gives a whole run**, every cube from its vertex, which depends
+    on nothing but the model, the settings and the strokes, as every run did before (section 5, item 6); so does
+    the first run on a model. A run that was cancelled, or that another took the place of, is never built on. The
+    run is a whole one too where the change is not local: another density of the cloud, other settings of the long
+    gaps, other mirror planes, or more than half of the cubes to simulate (a direction stroke on a smooth model
+    turns the rows of most of it).
+    **The scale c of the kept run is held**, not fitted again: fitted again it would move every row of the model.
+    The cubes are those of a whole run all the same, the same number on the same vertices, because which vertices
+    are taken depends on the share and the rank alone (2.8); only the number of places is no longer fitted to the
+    whole model. It is fitted to the part: where the part would have fewer places than cubes at c, its places are
+    laid a little closer (2.13).
+    Measured at 30%, in the page, from a change of the strokes to the final mesh (six edits per model, the
+    median; before: every change ran everything again): torus 1,240 ms to 127 ms, cube 945 to 122, tube 2,210 to
+    350, blob 2,520 to 247, with 23 to 165 of 2,900 to 15,400 cubes simulated (975 for a long stroke on the tube,
+    607 ms); an undo, which is given back, takes 76 to 109 ms. Of these, 60 ms is the wait for another change
+    (3.7). What is left is mostly the joining, which is still done for the whole cloud (2.13).
+    Over 27 mixed edits (raise, lower, erase, magnetism, direction, merge, values on points, undo, clear) on each
+    of torus, blob, tube and cube, with and without a mirror plane, at 30%: every result passes the checks of
+    section 5 (quads only, the model's surface, on it, at rest), and none has a folded quad but five on the tube
+    with a mirror plane, with merge strokes, where the whole run with the same strokes has as many or more (3 to
+    5 against 4 to 5). The share of vertices with four edges differs from that of a whole run with the same
+    strokes, in the mean over the edits, by -0.3 points on the blob (-0.8 mirrored), +1.3 on the cube (+0.9),
+    +1.6 on the tube (+0.8) and -0.8 on the torus (-2.7). **On a cloud of few cubes it falls behind**: at 10%
+    the torus, 1,024 cubes, is 2.6 points under whole runs in the mean and 5.7 with a mirror plane (cube -0.3, tube
+    -0.2). Every part that is laid again between rows that stand leaves a few vertices without four edges where
+    its rows meet theirs; their number goes with the edits and not with the cloud, so the fewer cubes there are,
+    the more they show. Run takes them away.
+    *Tests: `tests/engine/remesh/incremental.test.ts`.*
+
+15. **Seam, Loop Seam and Flow** ("I want to be able to draw a line that follows the topology of the point cloud at
+    the current density. Then a loop seam that wraps around the topology and you can rotate it to be x or y"). Three
+    tools for lines on the model, proposed to the owner and approved:
+    - **Seam** (E): a drag draws a line, and the line snaps to the edges of the quads that are shown; where it runs
+      askew over the rows it stays the drawn line, evened out, not a stair. A row of points locks onto it and no quad
+      lies across it. A line that ends where it began is closed.
+    - **Loop Seam** (L): a click wraps a ring around the model: the cut of a plane through the place that was clicked.
+      X and Y turn it to the two ways that the quads run there, X the one that goes across the view at the click; the
+      slider gives any angle between. The ring has four handles to begin with; a drag on one moves the ring sideways
+      there, a press on the ring adds one, and the ring stays on the surface.
+    - **Flow** (W): a drag draws a curve; the rows bend to run along it, fading to nothing at its reach.
+    With Ctrl, Cmd or Alt a drag takes away the lines it touches (Seam takes rings too), and a click a handle of a
+    ring. The lines are kept as lines, not as points: another density lays its own points on them. Undo, the mirrors
+    and Clear work on them as on paint; Merge Points thins the points on a seam and leaves the seam.
+    Limits: seams closer together than the points give thin quads; a seam within half a side of a hard edge takes the
+    row of that edge; where a seam crosses a hard edge it goes through the nearest point of the edge, up to half a side
+    beside the drawn line. They say nothing about texture seams.
 
 ### Readings chosen, for the owner to check
 
@@ -128,7 +204,8 @@ Every figure here is measured on whole runs of the nine samples (`npm run bench`
 - **Time.** On the blob of 81,920 triangles a run takes 2.1 s at 30%, 4.0 s at 60%, 5.3 s at 90% and 1.0 s at 100%,
   on a model seen for the first time; run again with other settings it is 0.4 to 0.7 s less. Most of it is the
   settling (1.0 s, 2.2 s and 3.0 s).
-- **Symmetry mirrors what is painted and set, not the result.** The planes are through the middle of the model's
+- **Symmetry mirrors what is painted and set; the result is mirrored by Mirror Cloud (item 11), and without it
+  not.** What follows about the cubes is of a run without Mirror Cloud. The planes are through the middle of the model's
   box, not through its origin: a model that is symmetric but stands off its origin is mirrored where it is, and a
   model that is not symmetric about the middle of its box is mirrored there all the same. Paint is alike on both
   sides exactly (tested bit for bit against the same strokes laid one by one where they do not meet). The cubes are
@@ -858,6 +935,151 @@ leave a stage longer than 250 ms without yielding on the blob at 100%.
   quad seen from its face, `folded` as item 11 defines it.
 - **Export** writes `v` lines for all rows of `points` and `f a b c d` for the quads; with no quads, the points alone.
 
+### 2.13 An incremental run (per run that is asked to build on the last one)
+
+`src/engine/remesh/incremental.ts`; decided in section 1, item 14. `session.run(params, guides, signal, { incremental:
+true })` may build on the last run of the session that came to its end. Without the option nothing of this section
+happens, and a run is what 2.7 to 2.12 say.
+
+**What is kept** (`Settled`, made by `remember` at the end of every run that was not cancelled, whole or not): the
+cloud at rest with its added rows, the joined mesh with its pairs of triangles as they were before the repair, per
+candidate the row of its cube, its share and the magnetism set on it, and per vertex of F the spacing, the
+magnetism paint and the cross, and the lines of the run. A new model or `dispose` forgets it. Nothing writes to it:
+a run that is cancelled leaves it as it was.
+
+**The runs before it are kept too, and given back** (`src/engine/pipeline.ts`): the session keeps the runs that
+came to their end, the newest `KEPT_RUNS` (12) and no more than `KEPT_BYTES` (256 MB of arrays; the last one is
+always kept), each with what it was asked for: the settings and the guides, strokes, seams, flows and mirror planes,
+as text. An incremental run that is asked for exactly what one of them was asked for gives that run's result back
+bit for bit, simulates nothing (`stats.simulated` is 0), and is the run that the next one builds on. So undo
+brings back the mesh that was there, redo the later one, and a setting put back the result it had. The owner of
+the page expects that of undo, and `tests/e2e/paint.e2e.ts` asks it. Without it an undo was one more local run,
+which gave a mesh near the earlier one and not that one. The run is found by what was asked and then checked as
+any run is that builds on another (the next paragraphs): should a field differ from it after all, it is not given
+back, and the run builds on the last one. A whole run is never given back: Run asks for one and gets it.
+
+**Whether a run can build on it** (`buildsOn`): the same model, the same candidates (so the same settings of the long
+gaps), the same density and the same mirror planes, and at least one cube. Else the run is a whole one.
+
+**What changed** is read off the fields that the cubes read, not off the strokes, so a stroke more, one taken back,
+a value set on a point and a cleared list are all the same to it, and a stroke that changes no value (an erasing
+stroke over bare surface) changes nothing:
+
+- a vertex of F has changed if its spacing or its magnetism paint is another number, or if its cross has turned by
+  more than `LOCAL_TURN` (3 degrees, up to quarter turns) against the cross that the cubes there were last
+  simulated with. That cross is kept where nothing is simulated, so that many small turns add up;
+- a candidate has changed if its share is another number, if a cube starts on it now and none did or the other way
+  round, if its cube is held now and was not or the other way round, or if the magnetism set on it is another;
+- an edge of the model has changed if it is on a line now and was not, or the other way round, and a vertex of the
+  model if it is a corner or on a line now and was not, or the other way round: the merge brush takes lines away
+  (2.14). The rows that stood on such an edge or vertex go, and so do the rows beside it, as beside any place that
+  changed.
+
+Each of them gives a place on the model: the vertex, and for a candidate also where its cube came to rest. With
+mirror planes every place is also taken at its images, so that what goes on one side goes on the other.
+
+**The part.** A row of the kept cloud, cube or added, goes if its triangle of F has a vertex that changed, if it
+lies within `LOCAL_PAD` sides of a place that changed, or if the candidate it started on changed; of cubes that are
+images of each other all go or none. The cubes of the part are the cubes of the new seed (2.8, unchanged: the
+same cubes as a whole run has) whose row went, and those that are new. They start on their vertices. Every other
+cube of the seed takes the row of the kept cloud that started on its vertex, as it is at rest. With no cube in the
+part and no row gone the run is idle: snapshot 0 and then the kept mesh again. With more than `LOCAL_MOST` of the
+cubes in the part, or no cube free to move, the run is a whole one.
+
+**The rows that stand.** The kept rows within `LOCAL_MASK` + `LOCAL_RIM` sides of a row that went, or within
+`LOCAL_RIM` sides of the vertex that a cube of the part starts on, stand around the part as neighbours that never
+move: a cube on a face as a held cube does, a row on a line or a corner as it is. The part and they are a cloud of
+their own, on which plan, settle and the flow work as on any cloud; no other row is looked at.
+
+**The places of the part** (`PlaceLayer.patch`, `src/engine/remesh/places.ts`): a new place may lie only within
+`LOCAL_MASK` sides of where a row went, or of the vertex of a cube that is new. The rows that stand are places that
+hold themselves. Then, as in a growth of 2.9: the corners in the part; the lines, each laid between the rows that
+stand on it (between two of them that follow each other, or one and the end of the chain, as many intervals as
+there are sides at equal steps; a closed line with no row standing on it as a whole, counted as in 2.9); the front
+from those; the front from the rows that stand; the samples of the surface. With mirror planes the places are then
+made symmetric as in 2.9. The scale is the c of the kept run. **Its number is fitted to the part, from below
+only**: if the places without a row are fewer than the cubes of the part that are free to move, the part is laid
+again closer, each time at sqrt(places / cubes) of the scale before, up to `GROWTHS` growths and never below
+c / `LOCAL_SCALE`; the growth with the most places is kept. Without this a raising stroke left cubes without
+a place, which then press into the rows (measured on the torus: 131 places for 153 cubes). More places than cubes
+are left as they are: those that no cube takes become vertices as in any run (2.11). Laid further apart to make the
+numbers equal, they did not meet the rows around them (measured over the series at 10%: the share of vertices with
+four edges was 3.5 points under that of whole runs on the cube and 3.9 on the torus; left as they are, 0.8 and
+3.2). The cubes of the part are matched to those places as in 2.9, and to no other. Should the part not be laid,
+the run is a whole one: the plan of the part is made before snapshot 0.
+
+**Snapshots.** Snapshot 0 of an incremental run is the cloud as the run finds it: the kept cubes at rest, the cubes
+of the part on their vertices. `Snapshot.starts` says where every cube started (the vertex, also for a kept cube);
+it is in every snapshot of pass 0 of such a run, and in no other. The rows are those of a whole run: rising by the
+vertex. Then the part alone is settled (2.10), round after round, with a snapshot of the whole cloud after each.
+`stats.simulated` is the number of cubes of the part; it is absent in a whole run. `distMax` between the rounds is
+asked for the part alone and once for the rest.
+
+**Joining** is done for the whole cloud (2.11), with one addition: `join(ctx, cloud, prior)` is given the pairs of
+the kept mesh whose four rows are all kept (`Joined.pairs`, `LocalRun.standing`). Where the two triangles of such
+a pair are there again they are paired before anything is weighed, and giving one up costs a path of the search
+`LOCAL_FIRM` more. Without it the pairing of the whole mesh shifted along the rows: of the quads away from an edit
+12.6% were other quads afterwards on the torus and 8.1% on the blob; with it 0.07% and 0.06%. A whole run passes
+no `prior`, and is what it was.
+
+**What is kept afterwards** is the cloud as it now is, with the fields of this run; the cross only where the part
+was (inside the mask), elsewhere the one that was kept.
+The constants `LOCAL_PAD` to `LOCAL_MOST` are in `K` (3.4).
+
+Not built, and for the owner to weigh: joining only the part (the joining is now most of the wait on a large
+model: 210 of 330 ms on the tube); a whole run by itself once the page is idle, to take away what the edits left
+where their rows meet the rows that stood; and a cross field that is laid again only near a direction stroke (on the blob one stroke turns the
+cross by more than 2 degrees on 37% of F, so such a stroke gives a whole run there).
+
+### 2.14 Merging (`src/engine/remesh/merge.ts`)
+
+Asked for by the owner: a brush that merges points. Reading chosen: **what lies closer together than the brush is wide
+becomes one point.** So the radius says how much merges, and the strength of the brush makes no difference. Per vertex
+of F the paint keeps the size of a merged point, 2.6 radii of the widest merge brush that reached it (model units, no
+falloff; the width itself leaves two or three points under a dab more often); a stroke with a
+negative amount sets it back to 0.
+
+- Size and share (2.7): where that size w is more than the side of a cube there would be, h = w and
+  s = min(s, (l / w)^2), without the floor of `SHARE_FLOOR`. The start (2.8) takes that share, so the cloud gets
+  smaller by what is merged. A density set on a single point stays.
+- Lines (2.4): corners and lines give points whatever the size is, so they are thinned in merged areas. A chain goes
+  when it is shorter than w, or when at least 0.6 of it runs closer than 0.6 w to a longer one that stays. A short
+  one goes whole, as a cut would give it a new end and a point there; a long one goes as far as the merged area reaches.
+  Then the lines are built again, up to 4 times, as two short ones may now be one.
+  A long edge on its own stays, and so does its corner. The cross field is still that of all lines.
+
+- Settling (2.10): in a run with merged areas a cube takes no votes from one more than `MERGE_CONTRAST` = 4 times its
+  size. The lattice of a large cube has places a large side apart, and small cubes next to it were heaped up on them.
+  Measured over 45 whole runs with a merge dab (tube at 10 and 30%, blob at 30%; radius 2, 4 and 8%): folded quads 47
+  without it and 3 with it, dropped cubes 44 and 0.
+
+### 2.15 Seams and flows (`src/engine/remesh/seams.ts`, page: `src/ui/seams.ts`, `tools/seam.ts`, `ring.ts`, `snap.ts`)
+
+A seam or flow is a `Stroke` of kind `seam` or `flow` whose points are the line; `closed` joins its ends. `ring` is
+what the page needs to change a loop later; the engine does not look at it. The model is not cut.
+
+- **The line** is laid on F as short segments (0.4% of D). A row on it is a `LINE` row with `lineEdge` = the number of
+  model edges + the base of the seam + its segment. A seam keeps its base as long as the cache lives, so the rows of a
+  kept run still name the right segment. A cube stands in every turn sharper than 40 degrees.
+- **Cross field** (2.6): a seam, and the middle of a flow, are told as a hard edge is; beside a flow the direction
+  fades as (1 - (d / radius)^2)^2. **Further away than a line reaches (8% of D for a seam, its radius for a flow) the
+  field is the one without lines**, held firmly. Without that a line on a smooth model turned the rows of most of it:
+  on the blob one short seam simulated all 4,096 cubes again, with it 167.
+- **Plan** (2.9): seams are laid after the corners and lines of the model and before the front, evenly spaced, except
+  where a row of the model's lines stands within half a side: the seam goes through that row.
+- **Join** (2.11): between every two rows that follow each other on a seam, edges are flipped until one joins them, and
+  it is locked for good (`locked` = 2). Pairing never crosses such an edge while there is another way. The triangles on
+  either side of a closed seam then pair among themselves, which takes an even number: where two sides are odd, an edge
+  of the seam between them gets one more point.
+- **Incremental** (2.13): a seam that comes, goes or changes is a change along its whole length; a seam that the part
+  touches is simulated whole.
+- Measured at 5 to 30% on torus, blob, capsule, cube, tube and spikes, 66 steps of an edit sequence (open, closed,
+  crossing, mirrored, under a density and a merge stroke, with a flow, undone): quads only, the model's surface, none
+  folded, none dropped in every one. On the smooth models 94 to 100% of the points on a seam have an edge to the next
+  one; what is missing is where two seams or a seam and a hard edge cross. A share of the vertices beside a seam does
+  not have four edges: `regular` falls by 1 to 13 points, most for long seams on few points.
+  *Tests: `tests/engine/remesh/seams.test.ts`, `src/ui/tests/seams.test.ts`.*
+
 ## 3. The contract
 
 Three files are shared by the engine, the worker and the page, and change only by adding. Nothing that exists in
@@ -900,7 +1122,9 @@ the diagonal of its bounding box, S its surface area. Percent turns into model u
   magnetism: -1 to 1; direction: how firmly it is painted, 0 to 1); `directions` (direction: the unit tangent per
   vertex, one of the four of the cross; else empty).
 - `Snapshot` has a row per cube. Rows 0 to `stats.points` - 1 are the cubes, the same ones in the same rows in every
-  snapshot of a run; in the final snapshot the vertices that joining added follow them.
+  snapshot of a run; in the final snapshot the vertices that joining added follow them. Optional: `starts`, xyz
+  per cube, the vertex that it starts on. Only an incremental run (2.13) gives it, in its snapshots of pass 0,
+  where the cubes that are kept lie at rest and `points` does not say where they started.
 
   | Array | Per row | |
   |---|---|---|
@@ -936,6 +1160,9 @@ the diagonal of its bounding box, S its surface area. Percent turns into model u
   | `msFields`, `msPlan`, `msSettle`, `msJoin` | the time of each part of the run |
 
   The figures of the mesh, from `vertices` to `splitParts`, are 0 until the final snapshot, and 0 in a cancelled one.
+  Optional: `simulated`, the cubes that an incremental run simulated (2.13); a whole run does not have it.
+- `Session.run(params, guides, signal?, options?)`: `options` is a `RunOptions`, whose one field `incremental` lets
+  the run build on the last one that came to its end (2.13). Without it every run is a whole one.
 - `Session` has `loadSource`, `run`, `current`, `exportObj` and `dispose`, and two methods for paint, which do not
   disturb a run: `paintSurface()` gives the surface that paint is shown on, made on first use and then kept, null
   before a model is loaded; `paint(kind, guides)` gives what the strokes of that kind paint, per vertex of it.
@@ -963,7 +1190,7 @@ the diagonal of its bounding box, S its surface area. Percent turns into model u
 | To the worker | Answered with |
 |---|---|
 | `loadSource` | `progress`, then `sourceReady` |
-| `run` | `progress` and `snapshot`, the last one with `final` |
+| `run` (params, guides, `incremental`?) | `progress` and `snapshot`, the last one with `final` |
 | `cancel` | the final `snapshot` of the run it names |
 | `exportObj` | `obj` |
 | `paintSurface` | `paintSurface`, with the surface or null |
@@ -977,8 +1204,13 @@ Anything that fails is answered with `error`.
   flight. Every `run` is answered by a final snapshot or by an error, also when it was cancelled.
 - `paintSurface`, `paint`, `vertices` and `paintAt` do not wait in that line: they are answered at once from the
   message handler, also in the middle of a run, between two of its events.
-- The worker posts copies and transfers their buffers: all six arrays of a snapshot, the three arrays of the
-  surface, the two of the values, the three of the vertices.
+- The worker posts copies and transfers their buffers: all six arrays of a snapshot and its `starts` when it has
+  them, the three arrays of the surface, the two of the values, the three of the vertices.
+- Between two events of a run the worker gives the event loop a turn, so that a `cancel`, a new `run` and the
+  requests about paint are seen. The turn is a message that it posts to itself, not a timer: a timer of no length
+  waits 4 ms from the fifth in a row on, which made a run of a hundred events wait 400 to 550 ms more than it
+  worked (measured in the page: a whole run on the torus 834 to 975 ms with the timer, 376 ms without).
+- `EngineClient.run(params, guides, handlers, options?)` sends `incremental` when `options.incremental` is set.
 - `EngineClient` has `paintSurface()` and `paint(kind, guides)`. Of `paint` at most one request is in flight; a call
   made meanwhile waits, and only the newest one that waits is sent. A call that was overtaken resolves with what the
   newest gives. It also has `vertices(params)` and `paintAt(params, guides, point)`, each sent as it is called. A
@@ -1052,6 +1284,14 @@ export const K = {
   CREASE_COS: 0.766044443118978,     // 40 degrees
   BORDER_WEIGHT: 0.05,
   GREEDY_MIN: 0.1,
+  // 2.13 an incremental run
+  LOCAL_PAD: 1.5,                    // of h: a row this near to a place that changed is simulated again
+  LOCAL_MASK: 1.25,                  // of h: a new place lies this near to where a row was taken away
+  LOCAL_RIM: 3.2,                    // of h: the rows at rest this far around stand as neighbours (twice REACH)
+  LOCAL_TURN: 3,                     // degrees: a direction that turned by less has not changed
+  LOCAL_SCALE: 1.25,                 // the places of a part are laid at c divided by this at the least
+  LOCAL_FIRM: 2,                     // what giving up a pair of the run before costs a path of the pairing, in weights
+  LOCAL_MOST: 0.5,                   // of the cubes: with more of them to simulate, the run is a whole one
 } as const
 
 /** Snapshot.kinds and Cloud.kinds. */
@@ -1127,6 +1367,13 @@ is any more.
 
 `plan`, `triangulate`, `pair` and `join` are generators: they yield the name of what they are about to do, so that
 the run can report it, let other requests in, and stop when it was cancelled.
+
+An incremental run (2.13) is no step of its own but another way through the same ones, in
+`src/engine/remesh/incremental.ts`: `remember` and `buildsOn` for what is kept, and `LocalRun`, which has the whole
+cloud of the run (`cloud`), lays the places of its part (`plan()`, a generator like `plan`), settles it
+(`round()`), and gives the pairs that joining takes first (`standing()`). For it `Cloud` has `take(from, row, to)`,
+which copies one row with every column; `Join` and `Pair` take an optional `prior`, and `Joined` has `pairs`;
+`PlaceLayer` has `patch()`; `plan.ts` exports `write`, and `measure.ts` `furthestOff`.
 
 **Three files that the steps share**, written out:
 
@@ -1223,8 +1470,8 @@ as lines, and the boxes at 35% of their side. Rows of kind `ADDED` are drawn in 
 
 Paint overlay: one `Mesh` over the `PaintSurface` with a colour per vertex, `transparent`, `depthWrite: false`,
 drawn after the model, and raised at every vertex to just over the cubes that stand near it, so that it is seen over
-cubes and quads without floating off the model. Colours: density `#35c46a` where added, `#0d3b21` where taken away;
-magnetism `#4aa3ff` and `#0e2c4d`; direction `#c77dff`. Opacity per vertex = 0.75 x |value|, so one stroke at the
+cubes and quads without floating off the model. Colours: density `#35c46a` where raised, `#ff5470` where lowered;
+magnetism `#4aa3ff` and `#0e2c4d`; direction `#c77dff`. Opacity per vertex = 0.85 x sqrt(|value|), so one stroke at the
 default strength of 0.5 is pale. Direction also draws a small cross along `directions` and at right angles to it at
 every fourth vertex with value above 0.2: rows run both ways.
 
@@ -1238,7 +1485,9 @@ the vertex under the pointer a white one.
 ### 3.7 The store (`src/ui/store.ts`, `useAppStore`): what the brushes and the views share
 
 ```ts
-start: ShallowRef<Snapshot | null>          // snapshot 0 of the run that is shown
+start: ShallowRef<Snapshot | null>          // snapshot 0 of the run that is shown, with every cube on the vertex it
+                                            // starts on: in an incremental run `points` is the snapshot's `starts`
+run(incremental?: boolean): Promise<Stats>  // a whole run (the Run button), or one that builds on the last (2.13)
 result: ShallowRef<Snapshot | null>         // the last final snapshot with quads; kept while a new run streams
 resultStats: ShallowRef<Stats | null>
 tool: Ref<PaintKind | null>                 // the selected brush
@@ -1286,10 +1535,21 @@ pointSettled(): Promise<void>
 `snapshot` and `stats` stay what the newest snapshot says. A new model empties `start`, `result`, the strokes, undo
 and redo, and the paint.
 
-**Brushes** (`src/ui/tools/`): three tools registered with ids `density`, `magnetism`, `direction`, keys `d`, `m`,
-`f`; `Escape` selects none. A drag on the model with a tool selected records the picked points (a new one when the
+**Which run follows a change.** With Auto Run on, a change of a setting or of the mirror planes starts a run after
+`RUN_DELAY` (250 ms) without another change, and a change of the strokes after `STROKE_DELAY` (60 ms): a stroke
+that is laid, a value that is set, undo, redo, clear. Each of these runs asks to build on the last one
+(`run(true)`); the engine makes it a whole run where it cannot (2.13). The Run button, the first run on a model
+and `window.__app.run()` are whole runs. The wait after a stroke was 250 ms while every run began from nothing;
+that is longer than such a run now takes, so it is 60 ms: enough for undo held down to start one run, not one per
+step. The Results panel says under Run how many cubes were simulated.
+
+**Brushes** (`src/ui/tools/`): four tools registered with ids `density` (Higher Density), `density-lower` (Lower
+Density), `magnetism`, `direction`, keys `d`, `s`, `m`, `f`. The two for density paint the same density, up and down
+(`store.tool` is the kind of paint, `store.brushTool` the brush); each counts and clears its own strokes; `Escape` selects none. A drag on the model with a tool selected records the picked points (a new one when the
 pointer has moved a quarter of the radius on the surface) and on release adds one stroke: `radius` = the brush's,
-`amount` = +strength, or -strength when Ctrl, Cmd or Alt was down at the press. While dragging, the stroke so far is
+`amount` = +strength, or -strength when Ctrl, Cmd or Alt was down at the press; for `density-lower` the other way
+round. With a key held the two density brushes only erase (`Stroke.erase`): each takes its own paint back to nothing
+and never lays that of the other. While dragging, the stroke so far is
 shown by asking for the paint of the strokes plus the one in hand (at most one request in flight). A click is a dab
 of one point, which direction ignores. With no tool, or off the model, the mouse turns the view. Where the pointer
 went further than one radius between two moves, the places under the straight way between them on the screen are
@@ -1419,7 +1679,8 @@ five densities, and one fails elsewhere: item 10 on cube(8) at 10% (see there).
    beside it. Measured: 3.5e-6 % of D at the worst.*
 
 6. **Repeatable.** The same model, settings and strokes give the same result bit for bit, on the same session and on a
-   new one. `digest()` covers all six arrays of the snapshot.
+   new one. `digest()` covers all six arrays of the snapshot. This is of whole runs: a run that is asked to build
+   on the last one (section 1, item 14) depends on the runs before it too, and is repeatable as item 24 says.
 
    *Tested without strokes: on the same session, every snapshot of the run at 30% once more after the runs at the
    other densities, for every model of item 1; on a new session, every snapshot at 30% of the five models of the
@@ -1747,3 +2008,24 @@ five densities, and one fails elsewhere: item 10 on cube(8) at 10% (see there).
     `tests/e2e/pointedit.e2e.ts`: the Radius field takes 0.1 and nothing less, a dab at 0.1 paints 1 to 3 vertices,
     a drag of four moves of the mouse paints under 24 or more of 25 places along its way and nothing 3% of D beside
     it; the Density field takes 0.1, the blob then has `round(V' / 1000)` cubes and quads, at rest.*
+24. **An incremental run.** A run with `incremental` on a session that has a finished run of the same model,
+    density, long gaps and mirror planes simulates only the cubes where a field changed, and every cube that it
+    does not simulate rests bit for bit where the cube that started on the same vertex rested before; it has the
+    cubes of a whole run with the same strokes, the same number on the same vertices; its result passes items 9,
+    10, 11 and 5 and ends at rest. The same steps in the same order give the same result bit for bit on another
+    session, also when runs between them were cancelled. A run without `incremental` is the whole run of item 6,
+    bit for bit, whatever was run before. A change that changes no value simulates nothing and gives the kept
+    result again. Asked for the settings and strokes of one of the last twelve runs that came to their end, it
+    gives that run's result back bit for bit: undo, and redo. *Tests: `tests/engine/remesh/incremental.test.ts`: on the torus one dab of 4% of D simulates
+    under 5% of the cubes; five steps with a cancelled run before each, on two sessions; another density or
+    another mirror plane gives a whole run; an erasing stroke over bare surface simulates 0 cubes; undo, redo, undo
+    and undo again give the three earlier results bit for bit; and a series of twelve edits (raise, a raising
+    stroke, lower, magnetism, direction, a value on a point, undo, erase, undo, merge, undo, clear) on the cube with
+    a mirror plane and on the torus, each compared with a whole run of the same strokes: the mean least sine no
+    more than 0.05 under it, the share of vertices with four edges no more than 4 points under it in the mean.
+    `tests/e2e/paint.e2e.ts`: undo and redo in the page. Measured over 27 edits on torus, blob, tube and cube with
+    and without a mirror plane at 30%: of 216 results 211 without a fault, 5 with 3 to 5 folded quads where the
+    whole run has 4 to 5 (the tube with a mirror plane and merge strokes); 0.8 to 4.8% of the cubes simulated in
+    the mean; 40 undos given back; the figures of section 1, item 14.
+    Every full run of ten models in seven cases (plain, strokes, plain again, mirror, mirror with strokes, 60%,
+    long gaps off) has the digests of every snapshot that it had before the incremental run was built.*

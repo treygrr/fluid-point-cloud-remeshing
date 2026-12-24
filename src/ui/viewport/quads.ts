@@ -6,6 +6,7 @@ import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js'
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js'
 import type { Snapshot } from '../../engine/types'
 import { changeShader, nearer } from './shaders'
+import { smoothNormals } from './smooth'
 
 export interface QuadFaces {
   positions: Float32Array      // xyz of four corners per quad, in the order of the quad
@@ -43,17 +44,17 @@ export function quadFaces(points: Float32Array, quads: Uint32Array): QuadFaces {
   return { positions, normals, indices }
 }
 
-/** Every edge of the quads once, as two rows of the points, the lower row first. */
-export function quadEdges(quads: Uint32Array): Uint32Array {
+/** Every edge of the quads, or of faces with `each` corners, once, as two rows of the points, the lower row first. */
+export function quadEdges(quads: Uint32Array, each = 4): Uint32Array {
   let size = 16
   while (size < quads.length * 2) size *= 2
   // A table of the edges met so far. The higher row is kept one up, so that 0 is an empty place.
   const lows = new Uint32Array(size), highs = new Uint32Array(size), mask = size - 1
   const edges = new Uint32Array(quads.length * 2)
   let count = 0
-  for (let q = 0; q < quads.length; q += 4) {
-    for (let k = 0; k < 4; k++) {
-      const a = quads[q + k], b = quads[q + ((k + 1) & 3)], low = a < b ? a : b, high = (a < b ? b : a) + 1
+  for (let q = 0; q < quads.length; q += each) {
+    for (let k = 0; k < each; k++) {
+      const a = quads[q + k], b = quads[q + (k + 1 === each ? 0 : k + 1)], low = a < b ? a : b, high = (a < b ? b : a) + 1
       let hash = Math.imul(low, 0x9e3779b1) + high
       hash = Math.imul(hash ^ (hash >>> 15), 0x85ebca6b)
       let place = (hash ^ (hash >>> 13)) & mask
@@ -77,14 +78,22 @@ export function edgeLines(points: Float32Array, edges: Uint32Array): Float32Arra
   return lines
 }
 
+const BARE_EDGE = 0xb9c4d4
+
 /** The quads in the scene. */
 export class Quads {
   readonly object = new Group()
   private readonly faces: Mesh<BufferGeometry, MeshStandardMaterial>
   private readonly edges: LineSegments2
+  private any = false
+  private mesh: Snapshot | null = null           // the one whose quads are drawn
+  private flat: Float32Array | null = null       // its normals for flat shading
+  private smooth = false
+  private withFaces = true
+  private withEdges = true
 
   /** `lift` brings them nearer to the eye, in front of the model that they follow. */
-  constructor(colours: { face: number; edge: number }, lift: IUniform<number>) {
+  constructor(private readonly colours: { face: number; edge: number }, lift: IUniform<number>) {
     // The faces a little back in depth, so that their own edges are drawn in front of them.
     this.faces = new Mesh(new BufferGeometry(), changeShader(new MeshStandardMaterial({
       color: colours.face, roughness: 0.8, metalness: 0, side: DoubleSide,
@@ -100,17 +109,50 @@ export class Quads {
     this.object.add(this.faces, this.edges)
   }
 
+  /** Which of the two are drawn, when there are quads: the faces, the edges, or both. `bare` edges have nothing but
+   *  the dark background behind them, and are drawn light. */
+  show(faces: boolean, edges: boolean, bare = false): void {
+    this.edges.material.color.set(bare ? BARE_EDGE : this.colours.edge)
+    this.withFaces = faces
+    this.withEdges = edges
+    this.faces.visible = this.any && faces
+    this.edges.visible = this.any && edges
+  }
+
+  /** Shades the faces smooth, except across hard edges; or each in one shade. */
+  setSmooth(smooth: boolean): void {
+    if (smooth === this.smooth) return
+    this.smooth = smooth
+    this.shade()
+  }
+
+  private shade(): void {
+    const { mesh, flat } = this
+    if (!mesh || !flat) return
+    let normals = flat
+    if (this.smooth) {
+      const faces = new Float32Array(flat.length / 4)
+      for (let f = 0; f < faces.length; f += 3) for (let k = 0; k < 3; k++) faces[f + k] = flat[f * 4 + k]
+      normals = smoothNormals(mesh.quads, 4, faces, mesh.points.length / 3)
+    }
+    this.faces.geometry.setAttribute('normal', new BufferAttribute(normals, 3))
+  }
+
   /** Draws the quads of `mesh`; null or no quads draws none. Says whether there are any. */
   set(mesh: Snapshot | null): boolean {
     this.faces.geometry.dispose()
     this.edges.geometry.dispose()
     this.faces.geometry = new BufferGeometry()
     this.edges.geometry = new LineSegmentsGeometry()
-    this.faces.visible = this.edges.visible = mesh !== null && mesh.quads.length > 0
-    if (!mesh || !this.faces.visible) return false
+    this.any = mesh !== null && mesh.quads.length > 0
+    this.mesh = this.any ? mesh : null
+    this.flat = null
+    this.show(this.withFaces, this.withEdges)
+    if (!mesh || !this.any) return false
     const { positions, normals, indices } = quadFaces(mesh.points, mesh.quads)
     this.faces.geometry.setAttribute('position', new BufferAttribute(positions, 3))
-    this.faces.geometry.setAttribute('normal', new BufferAttribute(normals, 3))
+    this.flat = normals
+    this.shade()
     this.faces.geometry.setIndex(new BufferAttribute(indices, 1))
     this.edges.geometry.setPositions(edgeLines(mesh.points, quadEdges(mesh.quads)))
     return true

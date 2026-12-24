@@ -51,6 +51,7 @@ export function buildPins(candidates: Candidates, strokes: readonly Stroke[], gr
     if (!stroke.single) continue
     const p = stroke.points, v = nearestVertex(candidates, grid, p[0], p[1], p[2], K.PIN_REACH)
     if (v < 0) continue
+    if (stroke.kind === 'seam' || stroke.kind === 'flow') continue
     if (stroke.kind === 'direction') direction[v] = 1
     else if (Number.isFinite(stroke.amount)) {
       (stroke.kind === 'density' ? density : magnetism)[v] = Math.min(1, Math.max(-1, stroke.amount))

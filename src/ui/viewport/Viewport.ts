@@ -3,11 +3,11 @@
 //
 // What is drawn, from the model outwards: the model; the last finished result, dimmed, while a new run streams; the
 // quads of the result and the cloud as cubes; the paint of the selected brush as a skin over all of it; for the point
-// edit the vertices and what is set on them; the planes of the mirrors; the ring of the brush, and its mirror
+// edit the squares that are selected and what is set on them; the planes of the mirrors; the ring of the brush, and its mirror
 // images. What tools draw of their own goes into `overlay`.
 import {
   BufferAttribute, BufferGeometry, Color, DirectionalLight, DoubleSide, Group, HemisphereLight, LineBasicMaterial,
-  LineLoop, Mesh, MeshBasicMaterial, MeshStandardMaterial, MOUSE, PerspectiveCamera, Ray, Raycaster, Scene, Vector2,
+  LineLoop, LineSegments, Mesh, MeshBasicMaterial, MeshStandardMaterial, MOUSE, PerspectiveCamera, Ray, Raycaster, Scene, Vector2,
   Vector3, WebGLRenderer,
 } from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
@@ -16,14 +16,20 @@ import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js'
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js'
 import { MeshBVH } from 'three-mesh-bvh'
 import type {
-  Mirror, PaintKind, PaintSurface, PaintValues, Snapshot, SourceInfo, SourceInput, Vec3, VertexSet,
+  Mirror, PaintKind, PaintSurface, PaintValues, Ring, Snapshot, SourceInfo, SourceInput, Vec3,
 } from '../../engine/types'
+import type { LineShown } from '../seams'
+import { DEFAULT_VIEW } from '../store'
 import type { ViewSettings } from '../store'
+import { ringShape } from '../tools/ring'
+import type { RingShape } from '../tools/ring'
 import { imagesOf, mirrorPoint, mirrorVector } from '../tools/symmetry'
 import { ringOnSurface } from './brushRing'
 import { Cubes, cubeSides, ON_QUADS } from './cubes'
 import { PAINT_OVER, PaintOverlay } from './paintOverlay'
-import { Quads } from './quads'
+import { Quads, quadEdges } from './quads'
+import { SeamLines } from './seamLines'
+import { smoothTriangles } from './smooth'
 import { VertexMarks } from './vertexMarks'
 import type { Mark, Ringed } from './vertexMarks'
 
@@ -57,6 +63,9 @@ const centreOf = (info: SourceInfo): Vec3 => [
   (info.bboxMin[2] + info.bboxMax[2]) / 2,
 ]
 
+/** The edges of the original mesh are blue, to be told from those of the quads: on its faces, and with none. */
+const MODEL_EDGE = { on: 0x2c5fa3, bare: 0x5f93d6 }
+
 export class Viewport {
   readonly scene = new Scene()
   readonly camera = new PerspectiveCamera(35, 1, 0.01, 100)
@@ -77,10 +86,15 @@ export class Viewport {
   private readonly paint = new PaintOverlay()
   private readonly marksNearer = { value: 0 }
   private readonly marks = new VertexMarks(this.marksNearer)
+  private readonly seams: SeamLines
   private readonly planes = new Group()
   private readonly ring: LineSegments2
   private readonly observer: ResizeObserver
   private bvh: MeshBVH | null = null
+  private sourceMesh: SourceInput | null = null
+  private readonly modelEdges = new LineSegments(new BufferGeometry(), new LineBasicMaterial())
+  private edgesMade = false        // of the model that is loaded
+  private modelSmooth = false      // the geometry of the model that is drawn is the one for smooth shading
   private source: SourceInfo | null = null
   private radius = 0               // of the model around the centre of its box
   private result: Snapshot | null = null
@@ -88,11 +102,11 @@ export class Viewport {
   private hasQuads = false
   private hasKept = false
   private hasPaint = false
-  private hasVertices = false
+  private pointMode = false        // the point edit is on
   private mirrored = ''            // the planes that are drawn, as a text
   private paintLaid = false        // the paint lies over what is drawn on the model now
   private cubeScale = 1            // the cubes are drawn at this part of their side
-  private view: ViewSettings = { source: true, cloud: true, quads: true, paint: true }
+  private view: ViewSettings = { ...DEFAULT_VIEW }
   private frameRequest = 0
 
   constructor(private readonly host: HTMLElement) {
@@ -120,12 +134,14 @@ export class Viewport {
     }))
     this.ring.visible = this.ring.frustumCulled = false
     this.marks.object.visible = false
+    this.seams = new SeamLines(this.marksNearer, this.renderer.getPixelRatio())
     const layers = [
-      this.kept.object, this.quads.object, this.cubes.object, this.paint.object, this.planes, this.marks.object,
+      this.kept.object, this.quads.object, this.cubes.object, this.paint.object, this.planes, this.seams.object, this.marks.object,
       this.ring, this.overlay,
     ]
     layers.forEach((layer, order) => { layer.renderOrder = order + 1 })
-    this.scene.add(this.model, ...layers)
+    this.modelEdges.visible = this.modelEdges.frustumCulled = false
+    this.scene.add(this.model, this.modelEdges, ...layers)
 
     this.controls = new OrbitControls(this.camera, this.canvas)
     this.controls.zoomToCursor = true
@@ -144,6 +160,9 @@ export class Viewport {
     this.model.geometry.dispose()
     this.bvh = null
     this.source = info
+    this.sourceMesh = mesh && info ? mesh : null
+    this.modelSmooth = this.edgesMade = false
+    this.model.material.flatShading = this.model.material.needsUpdate = true
     if (mesh && info) {
       const geometry = new BufferGeometry()
       geometry.setAttribute('position', new BufferAttribute(mesh.positions, 3))
@@ -295,34 +314,109 @@ export class Viewport {
     this.requestRender()
   }
 
-  // ---- Point edit ----------------------------------------------------------------------------------------------
+  // ---- Seams ---------------------------------------------------------------------------------------------------
 
-  /** A dot on every vertex that can be selected; null takes them away. The arrays are copied. */
-  setVertices(vertices: VertexSet | null): void {
-    this.marks.setVertices(vertices)
-    this.hasVertices = vertices !== null
-    this.show(false)
+  /** The seams and flows, and the handles of the loop that is being changed. */
+  setLines(lines: readonly LineShown[], handles: readonly Vec3[]): void {
+    this.seams.set(lines, handles)
+    this.requestRender()
+  }
+  /** What of them is drawn: for tests. */
+  lineCounts(): { lines: number; handles: number } {
+    return this.seams.object.visible ? this.seams.counts() : { lines: 0, handles: 0 }
+  }
+  /** The places of a loop around the model; null where it is not cut. */
+  shapeOf(ring: Ring): RingShape | null {
+    return this.bvh && ringShape(this.bvh, ring)
+  }
+  /** The place of the model nearest to a point. */
+  nearest(point: Vec3): Vec3 {
+    const hit = this.bvh?.closestPointToPoint(new Vector3(...point))
+    return hit ? [hit.point.x, hit.point.y, hit.point.z] : point
+  }
+  /** The way to the right of the view, a unit vector. */
+  right(): Vec3 {
+    this.camera.updateMatrixWorld()
+    const v = new Vector3().setFromMatrixColumn(this.camera.matrixWorld, 0)
+    return [v.x, v.y, v.z]
+  }
+  /** Whether the model has nothing in front of a place on it. */
+  seen(point: Vec3): boolean {
+    if (!this.bvh) return false
+    const eye = this.camera.getWorldPosition(new Vector3()), way = new Vector3(...point).sub(eye), far = way.length()
+    const hit = this.bvh.raycastFirst(new Ray(eye, way.normalize()), DoubleSide)
+    return !hit || hit.distance > far - this.percent(0.6)
   }
 
-  /** The vertices that have a value of `kind` set on them. */
+  // ---- Point edit ----------------------------------------------------------------------------------------------
+
+  /** The point edit is on: what it marks is drawn, and the cubes are drawn whatever the view says, for they are
+   *  what it selects. */
+  setPointMode(on: boolean): void {
+    if (on === this.pointMode) return
+    this.pointMode = on
+    this.show()
+  }
+
+  /** The points that have a value of `kind` set on them, each where its square is. */
   setPointMarks(kind: PaintKind, marks: readonly Mark[]): void {
     this.marks.setMarks(kind, marks)
     this.requestRender()
   }
 
-  /** Rings around the vertex under the pointer, the selected vertex and its mirror images. */
+  /** Outlines around the square under the pointer, the selected square and its mirror images. */
   setPointRings(hover: Ringed | null, selected: Ringed | null, mirrored: readonly Ringed[] = []): void {
     this.marks.setRings(hover, selected, mirrored)
     this.requestRender()
   }
 
-  /** What the point edit has drawn: for tests. */
-  pointCounts(): { dots: number; marks: number; rings: number; crosses: boolean; planes: number } {
-    return { ...this.marks.counts(), planes: this.planes.children.length / 2 }
+  /** What the point edit has drawn: for tests. No dot is drawn on the vertices of the model: `dots` is 0. */
+  pointCounts(): { dots: number; marks: number; rings: number; outlines: number; crosses: boolean; planes: number;
+                   cubes: boolean } {
+    return { dots: 0, ...this.marks.counts(), planes: this.planes.children.length / 2, cubes: this.cubes.object.visible }
+  }
+
+  /** The edges of the triangles of the model: made when they are first shown. */
+  private makeModelEdges(): void {
+    const mesh = this.sourceMesh
+    if (!mesh || this.edgesMade) return
+    this.edgesMade = true
+    this.modelEdges.geometry.dispose()
+    const geometry = new BufferGeometry()
+    geometry.setAttribute('position', new BufferAttribute(mesh.positions, 3))
+    geometry.setIndex(new BufferAttribute(quadEdges(mesh.indices, 3), 1))
+    this.modelEdges.geometry = geometry
+  }
+
+  /** Gives the model the geometry that its shading needs: made anew only when the shading changes. */
+  private shadeModel(): void {
+    const mesh = this.sourceMesh, smooth = this.view.sourceSmooth
+    if (!mesh || smooth === this.modelSmooth) return
+    this.modelSmooth = smooth
+    const geometry = new BufferGeometry()
+    if (smooth) {
+      const { positions, normals } = smoothTriangles(mesh.positions, mesh.indices)
+      geometry.setAttribute('position', new BufferAttribute(positions, 3))
+      geometry.setAttribute('normal', new BufferAttribute(normals, 3))
+    } else {
+      geometry.setAttribute('position', new BufferAttribute(mesh.positions, 3))
+      geometry.setIndex(new BufferAttribute(mesh.indices, 1))
+    }
+    this.model.geometry.dispose()
+    this.model.geometry = geometry
+    this.model.material.flatShading = !smooth
+    this.model.material.needsUpdate = true
   }
 
   setView(view: ViewSettings): void {
-    this.view = { ...view }
+    // A mesh that is switched off as a whole has none of its parts.
+    const { original, fluid } = view
+    this.view = {
+      ...view, source: original && view.source, sourceEdges: original && view.sourceEdges,
+      quads: fluid && view.quads, edges: fluid && view.edges, cloud: fluid && view.cloud, kept: fluid && view.kept,
+    }
+    this.quads.setSmooth(view.smooth)
+    this.kept.setSmooth(view.smooth)
     const scale = this.scaleOfCubes()
     if (scale !== this.cubeScale) this.cubes.set(this.result, this.cubeScale = scale)
     this.show()
@@ -330,23 +424,36 @@ export class Viewport {
 
   /** A cube that sits on a corner of quads is small; without quads to be seen it has its whole side. */
   private scaleOfCubes(): number {
-    return this.hasQuads && this.view.quads ? ON_QUADS : 1
+    return this.hasQuads && (this.view.quads || this.view.edges) ? ON_QUADS : 1
   }
 
   /** Shows and hides the layers. `changed` is false when what is drawn on the model is as it was: only the paint
    *  has other colours. */
   private show(changed = true): void {
     const { view } = this
-    const quads = this.hasQuads && view.quads, cubes = this.result !== null && view.cloud
+    const mesh = view.quads || view.edges, quads = this.hasQuads && mesh
+    // Once there are quads the cubes make way for them, unless they are to stay. The point edit needs them.
+    const cloud = view.cloud && (view.cubesWhenDone || !this.hasQuads)
+    const cubes = this.result !== null && (cloud || this.pointMode)
     // Not under the quads of the result that took its place.
-    const kept = this.hasKept && !this.hasQuads && view.quads
+    const kept = this.hasKept && !this.hasQuads && mesh && view.kept
     const paint = this.hasPaint && view.paint
     this.model.visible = this.source !== null && view.source
+    if (this.model.visible) this.shadeModel()
+    this.modelEdges.visible = this.source !== null && view.sourceEdges
+    if (this.modelEdges.visible) this.makeModelEdges()
+    this.modelEdges.material.color.set(view.source ? MODEL_EDGE.on : MODEL_EDGE.bare)
     this.cubes.object.visible = cubes
     this.quads.object.visible = quads
     this.kept.object.visible = kept
+    const bare = !view.quads && !view.source
+    this.quads.show(view.quads, view.edges, bare)
+    this.kept.show(view.quads, view.edges)
+    this.planes.visible = view.mirror
+    this.seams.object.visible = view.seams
     this.paint.object.visible = paint
-    this.marks.object.visible = this.hasVertices
+    this.marks.object.visible = this.pointMode || view.paint       // with a brush in the hand they are paint
+    this.marks.setCubeScale(this.cubeScale)
     this.resultNearer.value = quads ? QUADS_NEARER * this.meanSide : 0
     // The marks of the point edit lie over the paint, which lies over the cubes and the quads.
     const diagonal = this.source?.diagonal ?? 0
@@ -460,11 +567,14 @@ export class Viewport {
     this.controls.dispose()
     this.model.geometry.dispose()
     this.model.material.dispose()
+    this.modelEdges.geometry.dispose()
+    this.modelEdges.material.dispose()
     this.kept.dispose()
     this.quads.dispose()
     this.cubes.dispose()
     this.paint.dispose()
     this.marks.dispose()
+    this.seams.dispose()
     this.setMirror(null)
     this.ring.geometry.dispose()
     this.ring.material.dispose()

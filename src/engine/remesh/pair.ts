@@ -32,15 +32,17 @@ interface Faces {
   splitParts: number
 }
 
-export const pair: Pair = function* (ctx, cloud, work) {
+export const pair: Pair = function* (ctx, cloud, work, prior) {
   yield STAGE
   const read = fieldReader(ctx, cloud.scale)
   const weight = edgeWeights(work, framesOf(cloud, work, read))
   const mate = new Int32Array(work.triangles * 2).fill(-1)
+  const firm = prior ? takePrior(cloud, work, prior, mate) : null
   takeBest(work, weight, mate)
-  yield* augment(work, weight, mate)
+  yield* augment(work, weight, mate, firm)
 
   yield STAGE
+  const pairs = pairsOf(cloud, work, mate)
   const faces = toQuads(work, mate)
   // The vertex of each cube. Should two vertices name the same cube, the lower one is it.
   const cubes = cloud.count, rowOf = new Int32Array(faces.vertices).fill(-1), taken = new Uint8Array(cubes)
@@ -51,7 +53,7 @@ export const pair: Pair = function* (ctx, cloud, work) {
     taken[row] = 1
   }
   repair(faces, rowOf)
-  return { mesh: toMesh(cloud, faces, rowOf, read), dropped: work.dropped, splitParts: faces.splitParts }
+  return { mesh: toMesh(cloud, faces, rowOf, read), dropped: work.dropped, splitParts: faces.splitParts, pairs }
 }
 
 /** The corner of triangle t that faces triangle m across an edge; -1 if they share none. */
@@ -188,6 +190,64 @@ function edgeWeights(work: WorkMesh, frames: Frames): Float32Array {
 
 // ---- The matching ----------------------------------------------------------------------------------------------
 
+/** The pairs of two triangles whose four vertices are all rows of the cloud, as (A, B, D, C) across the edge BC,
+ *  in rows. */
+function pairsOf(cloud: Cloud, work: WorkMesh, mate: Int32Array): Uint32Array {
+  const { tv, op, row } = work, T = work.triangles, rows = cloud.rows
+  const out = new Uint32Array(T * 2)
+  let n = 0
+  for (let t = 0; t < T; t++) {
+    const m = mate[t]
+    if (tv[t * 3] < 0 || m <= t || m >= T) continue
+    const c = cornerTo(op, t, m)
+    const a = row[tv[c]], b = row[tv[next(c)]], d = row[tv[op[c]]], e = row[tv[prev(c)]]
+    if (a < 0 || b < 0 || d < 0 || e < 0 || a >= rows || b >= rows || d >= rows || e >= rows) continue
+    out[n++] = a; out[n++] = b; out[n++] = d; out[n++] = e
+  }
+  return out.slice(0, n)
+}
+
+/** An incremental run (2.13): the pairs of the run before, four rows each, are paired again wherever their two
+ *  triangles are there again, before anything is weighed. So the mesh away from what changed stays the mesh it
+ *  was, and is not paired anew from one end to the other. A pair that is taken here can still be given up by the
+ *  search for paths, where no other way pairs every triangle. */
+function takePrior(cloud: Cloud, work: WorkMesh, prior: Uint32Array, mate: Int32Array): Uint8Array {
+  const { tv, op, row, vc } = work, n = work.vertices, rows = cloud.rows, corners = work.triangles * 3
+  const vertexOf = new Int32Array(rows).fill(-1)
+  for (let v = 0; v < n; v++) {
+    const r = row[v]
+    if (vc[v] >= 0 && r >= 0 && r < rows && vertexOf[r] < 0) vertexOf[r] = v
+  }
+  // The corner that faces every edge with a triangle on both sides, by the two vertices of the edge.
+  const facing = new Map<number, number>()
+  for (let c = 0; c < corners; c++) {
+    if (tv[c] < 0 || op[c] < c) continue
+    const a = tv[next(c)], b = tv[prev(c)]
+    facing.set(a < b ? a * n + b : b * n + a, c)
+  }
+  /** Pairs the two triangles on the edge (b, d) if they are the quad (a, b, c, d). */
+  const across = (a: number, b: number, c: number, d: number): void => {
+    const x = facing.get(b < d ? b * n + d : d * n + b)
+    if (x === undefined) return
+    const A = tv[x], D = tv[op[x]]
+    if (!((A === a && D === c) || (A === c && D === a))) return
+    const t = (x / 3) | 0, o = (op[x] / 3) | 0
+    if (mate[t] >= 0 || mate[o] >= 0) return
+    mate[t] = o
+    mate[o] = t
+  }
+  for (let q = 0; q + 3 < prior.length; q += 4) {
+    if (prior[q] >= rows || prior[q + 1] >= rows || prior[q + 2] >= rows || prior[q + 3] >= rows) continue
+    const a = vertexOf[prior[q]], b = vertexOf[prior[q + 1]], c = vertexOf[prior[q + 2]], d = vertexOf[prior[q + 3]]
+    if (a < 0 || b < 0 || c < 0 || d < 0) continue
+    across(a, b, c, d)
+  }
+  // Per triangle: 1 = it is in a pair of the run before.
+  const firm = new Uint8Array(work.triangles)
+  for (let t = 0; t < work.triangles; t++) if (mate[t] >= 0) firm[t] = 1
+  return firm
+}
+
 /** Greedy: the pairs that weigh more than K.GREEDY_MIN, heaviest first, each taken when both its triangles are free. */
 function takeBest(work: WorkMesh, weight: Float32Array, mate: Int32Array): void {
   const { tv, op } = work, corners = work.triangles * 3
@@ -211,7 +271,9 @@ function takeBest(work: WorkMesh, weight: Float32Array, mate: Int32Array): void 
  *  length leads to it from the root; the search goes on from the even node that was reached at the least loss of
  *  weight. An edge between two even nodes closes a blossom, an odd ring, all of whose nodes become even; `base` says
  *  which blossom a node is in. `par` leads from a node back towards the root, for turning the path over. */
-function* augment(work: WorkMesh, weight: Float32Array, mate: Int32Array): Generator<string, void> {
+function* augment(
+  work: WorkMesh, weight: Float32Array, mate: Int32Array, firm: Uint8Array | null = null,
+): Generator<string, void> {
   const { tv, op } = work, T = work.triangles, nodes = T * 2
   const par = new Int32Array(nodes).fill(-1), base = new Int32Array(nodes), even = new Uint8Array(nodes)
   const mark = new Uint32Array(nodes), touched = new Int32Array(nodes), noted = new Int32Array(nodes + 2)
@@ -226,7 +288,9 @@ function* augment(work: WorkMesh, weight: Float32Array, mate: Int32Array): Gener
     const c = t * 3
     if (tv[c] >= 0 && (op[c] < 0 || op[c + 1] < 0 || op[c + 2] < 0)) border[t] = 1
   }
-  let touchedCount = 0, heapCount = 0, notedCount = 0, stamp = 0, partners = false
+  // An edge of a seam is crossed only when nothing else is left: not even a point more at a border.
+  const { locked } = work, drawn = locked.includes(2)
+  let touchedCount = 0, heapCount = 0, notedCount = 0, stamp = 0, partners = false, across = !drawn
   /** The loss of the node that pop() gave last. */
   let reached = 0
 
@@ -268,7 +332,9 @@ function* augment(work: WorkMesh, weight: Float32Array, mate: Int32Array): Gener
   /** What the pair of node t with its mate weighs. */
   const held = (t: number): number => {
     const m = mate[t]
-    return t >= T || m >= T ? K.BORDER_WEIGHT : weight[cornerTo(op, t, m)]
+    if (t >= T || m >= T) return K.BORDER_WEIGHT
+    // A pair of the run before is given up only for what no other path gives (2.13).
+    return weight[cornerTo(op, t, m)] + (firm !== null && firm[t] ? K.LOCAL_FIRM : 0)
   }
   /** The base of the blossom that an edge between the even nodes a and b closes: where their ways to the root meet.
    *  The two ways are gone up in turn, a step each, so that the cost is the length of the ring and not that of the
@@ -338,7 +404,7 @@ function* augment(work: WorkMesh, weight: Float32Array, mate: Int32Array): Gener
       if (v >= T) continue
       for (let c = v * 3; c < v * 3 + 3; c++) {
         const o = op[c]
-        if (o < 0) continue
+        if (o < 0 || (!across && locked[c] === 2)) continue
         const to = (o / 3) | 0
         if (look(root, v, to, weight[c], cost)) return to
       }
@@ -348,8 +414,9 @@ function* augment(work: WorkMesh, weight: Float32Array, mate: Int32Array): Gener
   }
 
   let looked = 0
-  for (let phase = 0; phase < 2; phase++) {
-    partners = phase === 1
+  for (let phase = 0; phase < (drawn ? 3 : 2); phase++) {
+    partners = phase >= 1
+    across = !drawn || phase === 2
     if (partners) spent.fill(0)
     for (let root = 0; root < T; root++) {
       if (tv[root * 3] < 0 || mate[root] >= 0) continue
@@ -359,6 +426,10 @@ function* augment(work: WorkMesh, weight: Float32Array, mate: Int32Array): Gener
         const from = par[v], on = mate[from]
         mate[v] = from
         mate[from] = v
+        if (firm !== null) {
+          if (v < T) firm[v] = 0
+          if (from < T) firm[from] = 0
+        }
         v = on
       }
       for (let i = 0; i < touchedCount; i++) {

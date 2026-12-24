@@ -1,7 +1,7 @@
 // The page's side of the protocol: starts the worker, pairs replies with requests (docs/DESIGN.md, section 3).
 import type {
-  Guides, PaintAt, PaintKind, PaintSurface, PaintValues, Params, Snapshot, SourceInfo, SourceInput, Stats, Stroke,
-  Vec3, VertexSet,
+  Guides, PaintAt, PaintKind, PaintSurface, PaintValues, Params, RunOptions, Snapshot, SourceInfo, SourceInput, Stats,
+  Stroke, Vec3, VertexSet,
 } from '../engine/types'
 import type { FromWorker, ToWorker } from './protocol'
 
@@ -91,17 +91,23 @@ export class EngineClient {
   }
 
   /** Resolves with the final stats, or with null when a later run or load took its place, or when it was cancelled
-   *  before it had a result. After it is superseded, no handler is called any more. */
-  run(params: Params, guides: Guides, handlers: RunHandlers = {}): Promise<Stats | null> {
+   *  before it had a result. After it is superseded, no handler is called any more. With `options.incremental` the
+   *  run may build on the last one that came to its end (RunOptions). */
+  run(params: Params, guides: Guides, handlers: RunHandlers = {}, options: RunOptions = {}): Promise<Stats | null> {
     this.activeRun?.supersede()
     // Plain copies: a reactive proxy cannot be sent to a worker. A field of Params that is itself an object or an
     // array needs its own copy here.
     const plainParams: Params = { ...params }
     const strokes = plainStrokes(guides)
+    // The mirror planes of a symmetric cloud travel with the run that they are for.
+    const planes = guides.mirror
+    const plainGuides: Guides = planes ? { strokes, mirror: [planes[0], planes[1], planes[2]] } : { strokes }
     const id = this.nextId
     let superseded: (() => void) | undefined
     const result = this.request<Stats | null>(
-      () => ({ type: 'run', id, params: plainParams, guides: { strokes } }),
+      () => (options.incremental
+        ? { type: 'run', id, params: plainParams, guides: plainGuides, incremental: true }
+        : { type: 'run', id, params: plainParams, guides: plainGuides }),
       (message, resolve) => {
         if (message.type === 'progress') handlers.onProgress?.(message.stage, message.fraction)
         if (message.type !== 'snapshot') return false
