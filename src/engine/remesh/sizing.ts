@@ -1,6 +1,6 @@
 // The spacing of a run: the side of a square. It follows from the density: one size for all squares, such that as
-// many of them cover the model as the cloud has spheres. It is a target: even.ts then makes the squares smaller and
-// larger from it, where the rows of squares would otherwise have to end.
+// many of them cover the model as the cloud has spheres. It is a target: the plan then makes the squares smaller and
+// larger from it (planSizes in plangrid.ts), so that the rows of squares do not have to end.
 import { K, pointsFor, type BuildSizing } from './contract'
 
 export const buildSizing: BuildSizing = (source, field, candidates, density) => {

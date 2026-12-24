@@ -67,8 +67,8 @@ export const PARAM_META: ParamMeta = {
   },
   relaxPasses: {
     kind: 'number', label: 'Relax Passes', min: 0, max: 100, step: 1, log: false, integer: true, unit: 'passes',
-    help: 'When the simulation is complete, the whole film is relaxed this many times: a pass is what the Relax brush '
-      + 'does, on every bubble at once. 0 leaves the film as the simulation left it.',
+    help: 'When the simulation is complete, the whole film is relaxed this many times: every corner slides to where '
+      + 'the squares around it are squarer. 0 leaves the film as the simulation left it.',
   },
 }
 

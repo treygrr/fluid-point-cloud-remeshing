@@ -12,6 +12,7 @@ import { BrushRing } from './brushRing'
 import { pickSphere, type Pick } from './picking'
 import { Quads, quadEdges } from './quads'
 import { smoothTriangles } from './smooth'
+import { changeShader, nearer } from './shaders'
 import { Spheres, meanSide } from './spheres'
 
 const BACKGROUND = 0x1a1d23
@@ -21,6 +22,9 @@ const QUAD_COLOURS = { face: 0xb8bbbf, edge: 0x14181f }
 /** Quads follow a curved model only roughly, so they are drawn this much nearer to the eye than they are, as a part
  *  of their mean side: in front of the model, also where they cut under it. */
 const QUADS_NEARER = 0.25
+/** And the model is drawn this much further away while the faces of the quads are shown, as a part of their side: a
+ *  crease that a quad goes straight across would come through it as a bare patch. */
+const MODEL_FURTHER = 0.75
 /** The squares of the fluid lie on the model: they are drawn this much nearer to the eye, as a part of their side. */
 const FLUID_NEARER = 0.12
 /** The line of the brush ring, in pixels of the window. */
@@ -43,6 +47,7 @@ export class Viewport {
   private readonly controls: OrbitControls
   private readonly model: Mesh<BufferGeometry, MeshStandardMaterial>
   private readonly meshNearer = { value: 0 }
+  private readonly modelNearer = { value: 0 }
   private readonly fluidNearer = { value: 0 }
   private readonly quads = new Quads(QUAD_COLOURS, this.meshNearer)
   private readonly spheres = new Spheres(this.fluidNearer, FOV)
@@ -76,10 +81,10 @@ export class Viewport {
     this.camera.add(key, key.target)
     this.scene.add(this.camera, new HemisphereLight(0xdfe8f5, 0x6a665e, 2.2))
 
-    this.model = new Mesh(new BufferGeometry(), new MeshStandardMaterial({
+    this.model = new Mesh(new BufferGeometry(), changeShader(new MeshStandardMaterial({
       color: 0x8d949f, roughness: 0.8, metalness: 0, flatShading: true, side: DoubleSide,
       polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2,
-    }))
+    }), nearer(this.modelNearer)))
     this.model.visible = false
     this.modelEdges.visible = this.modelEdges.frustumCulled = false
     this.quads.object.renderOrder = 1
@@ -264,6 +269,7 @@ export class Viewport {
     this.spheres.object.visible = fluid
     this.spheres.show(view.spheres, view.squares, view.anchors, view.links)
     this.meshNearer.value = quads ? QUADS_NEARER * this.meshSide : 0
+    this.modelNearer.value = quads && view.quads ? -MODEL_FURTHER * this.meshSide : 0
     this.fluidNearer.value = FLUID_NEARER * this.fluidSide + (quads ? this.meshNearer.value : 0)
     this.requestRender()
   }

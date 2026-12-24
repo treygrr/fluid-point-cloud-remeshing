@@ -10,7 +10,8 @@ document of that method: it is in that branch.
 1. **Import.** Open…, drop a file, or Samples. OBJ, STL, PLY, GLB, GLTF, FBX.
 2. **Density.** The share of the model's vertices that become spheres (0.1 to 100 percent, 30 at the start). With Fill
    Long Gaps on, long edges and long faces first get vertices of their own, so that a long flat face has spheres too.
-3. **Simulate.** The spheres start on vertices of the model and are connected into a film, sphere by sphere.
+3. **Simulate.** The squares are planned for the whole model first. Then the spheres, which start on vertices of the
+   model, flow into the planned places and are connected into a film.
 4. **Rebuild Mesh.** The film becomes a mesh of quads only, with the surface of the model.
 5. **Export OBJ.** The rebuilt mesh; before it is rebuilt, the spheres as points.
 
@@ -19,7 +20,7 @@ document of that method: it is in that branch.
 A fluid point is a **sphere that holds a square**. The middle of the sphere lies on the surface of the model. The square
 lies in the surface under it, with the side `h`, and its four corners are the **anchors** of the sphere: they lie on
 the sphere, which therefore has the radius `h / √2`. `h` follows from the density, so that about as many squares fit
-on the model as spheres were asked for.
+on the model as spheres were asked for. The density is a target: the plan decides the number.
 
 The square is a future face of the mesh, and the anchors are its future vertices.
 
@@ -32,70 +33,48 @@ every sphere of a lower one. At the start every sphere is **loose** (orange in t
 How a square is turned is read from a field of directions on the model (`cross.ts`): along the hard edges, and away
 from them the way the model bends most. How large it is follows from the density (`sizing.ts`).
 
-**At the size of the squares** (`even.ts`). Both fields are laid on the model's own triangles. On a sculpted model
-those are far smaller than the squares of a low density, and both fields are rough at the size of a square: squares
-side by side are told to turn differently and to be of different sizes, and no film of them can be even. So before
-a run the squares even each other out: each takes the mean of those near it a number of times, and keeps a small
-part of what it had. A square on a clean hard line keeps its direction. The sizes are evened much further than the
-directions: wherever the size changes, rows of connected squares must end. Then all sizes are scaled by one number,
-so that the squares together have the area of the model (`squareScale` in `pipeline.ts`). This is done again for
-every density.
+### 2.2 The plan (`plan.ts`)
 
-### 2.2 Holds (`tension.ts`, `buildHolds`)
+If spheres are put one after the other, each where there is room, rows of squares run into each other, and every such
+place costs irregular vertices. So all squares are laid before the first sphere is put, as one lattice over the model:
 
-On a hard edge the film is held, as a wet film is held on a sharp rim. A hold is a place for anchors: it does not move.
+1. **Plan mesh** (`triangulate.ts`). A mesh of the surface with about three vertices per square, and edges along the
+   clean hard lines (`linescale.ts`).
+2. **Directions** (`planfield.ts`). One per triangle, meant up to quarter turns, as smooth as they can be at the size of
+   a square. Rows can only end at a vertex that the directions turn around: three or five squares meet there. Two of
+   those that turn opposite ways and lie near together (`PF.PAIR`, 8 squares) cancel out and are taken away.
+3. **Sizes** (`planSizes`). From 0.6 to 1.7 of the asked side, following how the directions spread.
+4. **Lattice** (`plangrid.ts`). Two numbers, u and v, at every corner of the plan mesh. Where the lattice meets itself
+   again it fits on itself, turned by quarter turns and moved by whole squares. Those whole numbers are found last:
+   a direct solver (`frontal.ts`) works off everything else and says what each choice costs.
+5. **Places** (`places.ts`). Every unit square of the lattice is a place for a sphere. What lies on its four sides is
+   found by following the lattice over the surface, not by what is near. Squares that meet in a corner share a **knot**.
 
-The hard lines are read at the size of the squares too (`linescale.ts`). On a sculpted model a hard line is ragged at
-the size of the triangles: it turns at every other vertex, and is thousands of pieces of an edge or two.
+If the squares do not close everywhere, lattices a little finer and coarser are tried (`PLAN.SIZES`, up to a tenth), and
+the first that closes is taken, or the one with the fewest flaws.
 
-- Lines that hang together and span less than two sides are not held: squares of this size cannot keep them.
-- A piece of at least half a side is a clean line: a hold on both of its ends, and holds between them at even steps of
-  about one side.
-- Shorter pieces are a ragged line: going along it, a vertex gets a hold when no hold stands within a side of it.
+Steps 2 to 4 are after AutoRemesher (MIT, see `THIRD_PARTY.md`).
 
-### 2.3 The connected film (`bonds.ts`)
+### 2.3 The film (`bonds.ts`, `tension.ts`)
 
-The film is made of spheres that are **connected**. A square has four sides, and each side has one of three things
-on it: another sphere, an end of the model (a hard line or a border), or nothing yet. What is connected stays
-connected.
+**Growing.** The film grows over the plan ring by ring, on every part of the model at once. Into each place flows the
+nearest loose sphere, off its vertex; if none is within three sides, one is made for the place, starting on the vertex
+of the model nearest to it. Spheres that no place was left for go.
 
-**Growing** (`Growth`). The film starts at one sphere (the one nearest a hold, if the model has hard lines) and grows
-a ring at a time. For every side with nothing on it, it looks at the place one side further on the surface:
+**Surface tension.** Every sphere keeps where its neighbours and its anchors are when the film is at rest as planned
+(`setRest`), and is pulled back to that when it or they are moved. Pulling to equal distances instead folds squares
+where the model has parts thinner than a square. On hard lines the knots are held.
 
-- the model ends before it: the side is at an end of the model;
-- a sphere of the film is there already: the two are connected, if each lies on a free side of the other;
-- a sphere of the film is too near beside it: no room, the side stays free, and a row of squares ends here;
-- otherwise a sphere comes into the film there: the nearest loose sphere flows in, and if none is within three
-  sides, one is made for the place, starting on the vertex of the model nearest to it. It is connected at once to
-  every sphere of the film that lies on one of its sides.
-
-So a gap wide enough for a sphere gets one, and a spot too narrow for one gets none. Between the two a square is
-stretched or squeezed a little instead of a row ending. When the film has grown as far as it can from one start and
-loose spheres are left where it has not come (another part of the model, or beyond a hard line), it starts again
-there.
-
-**Surface tension** (`tension`). Each sphere goes a part of the way to where the spheres on its sides want it: a
-side away from each, along its own square. A hold wants a sphere half a side away along both axes, so that an anchor
-lies on the hold. While the film grows, only the spheres of the last rings are moved; once it has grown over the
-model, all of them are, for a number of rounds, and every few rounds the free sides are tried again.
-
-**Thinning.** Two spheres of the film that lie in one place without being connected are one too many: the one that
-less is connected to goes. Loose spheres that no place was left for go when the film has set.
-
-**Anchors** (`anchorsOf`). The spheres that are connected around a corner have one anchor there between them, on
-the surface of the model or on the hold that it is near.
-
-The number of spheres is therefore not exactly the number asked for: the film decides it. Results says how many
-were added for gaps and how many were left out. The constants are `G` at the top of `bonds.ts`.
+**Relax passes** (`ease.ts`). A knot goes towards the middle of the squares around it, over the surface, but only as far
+as that makes those squares squarer.
 
 ## 3. The rebuild (`rebuild.ts`)
 
-1. **Weld.** Anchors that surface tension has brought together become one vertex; every hold is a vertex.
-2. **Faces.** Every square whose four anchors became four vertices is asked for as a face.
-3. **Join** (`triangulate.ts`, `pair.ts`). The vertices are put into the model's own surface as a triangle mesh, and the
-   triangles are paired into quads, the squares first. This step cannot change the surface: the result has the parts,
-   handles, borders and winding of the model, whatever the film looks like. Where a row of squares ends, or the
-   film has a flaw, it makes quads of its own.
+Every knot of the film is a vertex and every square is a face, as they are (`direct` in the result).
+
+If the squares do not close somewhere, the knots are put into the model's own surface as a triangle mesh and the
+triangles are paired into quads, the squares first (`join.ts`, `triangulate.ts`, `pair.ts`). That cannot change the
+surface, but it costs regular vertices, and it is done for the whole model.
 
 The result is quads only. Results reports how much of it is the film as it was: Anchors bonded, Squares kept, Regular.
 
@@ -106,10 +85,8 @@ has nothing on it is pink. These are the connections of the film itself (`linksO
 found afterwards. Results says how many spheres are fully connected. Under a brush the connections stay as they are
 and the bars go with the spheres.
 
-Where the spheres are connected on all sides the rebuilt mesh is the grid of their squares. A pink sphere is where a
-row of squares ends, and that is where the irregular vertices of the mesh are. A mesh of quads cannot end one row
-alone: the rebuild pairs such ends with each other, and re-cuts the squares between two of them. That is why Squares
-kept is lower than Fully connected.
+The rebuilt mesh is the grid of their squares. Its irregular vertices are the few that the directions of the plan turn
+around.
 
 ## 5. The brushes (`brush.ts`)
 
@@ -121,9 +98,7 @@ is rebuilt from the fluid as it is.
   that is not held firmly follows by surface tension, a round per move and a few when the stroke ends. The
   connections do not change: the film goes along as a sheet.
 - **Relax** (R, or Shift with Move). Surface tension acts on the spheres under the brush and on no others.
-- **Relax Passes** (a setting, default 4). When the simulation is complete, the whole film is relaxed that many
-  times before its anchors are read: a pass is what the Relax brush does at its whole strength, on every sphere at
-  once. It happens once, when the simulation completes, not after a stroke. 0 leaves the film as it came to rest.
+- **Relax Passes** (a setting, default 4) happen once, when the simulation completes, not after a stroke: section 2.3.
 - Size (`[` and `]`) is on the screen, in pixels; Strength is the part of the way the spheres go.
 - Every stroke can be taken back and done again (Ctrl/Cmd+Z, with Shift to redo), 30 strokes deep.
 - Next to the fluid, with Alt, and with the other buttons the pointer turns the view as always. Esc puts the brush down.
@@ -138,12 +113,14 @@ engine the strokes (`Session.brush`, `Session.history`).
 | Where | What |
 | --- | --- |
 | `src/engine/pipeline.ts` | `createSession()`: `loadSource`, `run` (the simulation, streamed), `rebuild`, `exportObj` |
-| `src/engine/remesh/bonds.ts` | the connected film: growing, surface tension, thinning, the anchors, the connections |
-| `src/engine/remesh/tension.ts` | holds, putting a sphere on the surface, what is kept per sphere |
-| `src/engine/remesh/rebuild.ts` | weld and rebuild |
+| `src/engine/remesh/plan.ts`, `planfield.ts`, `plangrid.ts`, `frontal.ts`, `places.ts` | the plan |
+| `src/engine/remesh/bonds.ts` | the film grows into the plan |
+| `src/engine/remesh/tension.ts` | surface tension, the knots, the connections, putting a sphere on the surface |
+| `src/engine/remesh/ease.ts` | the Relax passes |
+| `src/engine/remesh/rebuild.ts` | the mesh from the film |
 | `src/engine/remesh/brush.ts` | Move and Relax on the film at rest, and what a stroke keeps for undo |
 | `src/engine/remesh/context.ts` | the tables of a model, made once and kept: surface, candidates, rank, lines, directions |
-| `src/engine/remesh/even.ts`, `linescale.ts` | directions, sizes and hard lines at the size of the squares, per run |
+| `src/engine/remesh/linescale.ts` | hard lines at the size of the squares |
 | `src/engine/remesh/triangulate.ts`, `pair.ts` | the join |
 | `src/engine/source/` | reading and cleaning a model, closest points |
 | `src/worker/` | the engine in a Web Worker |
@@ -158,33 +135,36 @@ have no tests of their own yet.
 
 ## 7. Where it stands
 
-Measured with `npm run bench` (regular = inner vertices with four edges; connected = spheres with something on all
-four sides). "Before" is the simulation that this one replaced, in which spheres were pulled to whole sides from
-whatever was near and nothing was connected.
+Measured with `npm run bench` (regular = inner vertices with four edges). "Before" is the film that looked one square
+ahead instead of planning the whole model.
 
-| Sample | Density | Regular | Before | Connected |
+| Sample | Density | Regular | Before |
+| --- | --- | --- | --- |
+| cube | 20% | 99.6% | 99.6% |
+| tube | 30% | 100.0% | 99.9% |
+| capsule | 10% | 99.6% | 95.0% |
+| blob | 30% | 99.9% | 96.1% |
+| spikes | 10% | 99.5% | 89.6% |
+| torus | 30% | 100.0% | 97.3% |
+
+Every one is quads only, has the surface of the model, no quad folded over, and every sphere connected on all sides.
+
+A sculpted pair of shoes of two million triangles:
+
+| Density | Quads | Regular | Folded | Squares kept |
 | --- | --- | --- | --- | --- |
-| cube | 20% | 99.6% | 99.6% | 100% |
-| tube | 30% | 99.2% | 98.1% | 97% |
-| capsule | 10% | 94.2% | 90.5% | 98% |
-| blob | 30% | 93.4% | 89.1% | 98% |
-| spikes | 10% | 91.2% | 82.9% | 96% |
-| torus | 30% | 90.7% | 89.9% | 96% |
+| 5% | 48,523 | 99.7% | 0 | 100% |
+| 2% | 19,405 | 99.5% (before: 85.2%) | 0 | 100% |
+| 1% | 9,751 | 99.0% | 0 | 100% |
+| 0.5% | 5,138 | 96.0% | 0 | 97% |
+| 0.3% | 2,987 | 94.4% | 2 | 96% |
 
-Every one is quads only, has the surface of the model, and no quad folded over. These are with the 4 relax passes of
-the default, which change little.
-
-A sculpted pair of shoes of two million triangles at 2%: 79% regular (before: 77%), 87% of the spheres fully
-connected, 20,500 quads, none folded; fields 12 s the first time, the fluid 3 s, the rebuild 3 s. Soles, sides and
-toes are even grids; the film breaks along the seams of the model and around the laces.
+At 2% a first run takes about 17 s, most of it reading the model once and planning; the fluid takes half a second.
 
 What limits it:
 
-- **Rows must end.** On a surface that is not flat, squares of one size cannot all stay in rows: the inside of a
-  torus is shorter than the outside. Each end of a row costs a few irregular vertices. Squares are stretched or
-  squeezed before a row ends (from 0.7 to 1.5 of a side), which is why there are fewer of them than before.
-- **Sizes.** How large the squares are follows the model's own vertices, evened out. With one size for all squares
-  the shoes come to 82%; with the sizes not evened beyond the directions, to 74%. On the torus it is the other way:
-  its own vertices lie as a grid would, and following them exactly gives 93%.
-- **Seams and thin parts.** Where the model has creases that squares of this size cannot follow, or parts thinner
-  than two squares, the film cannot stay connected.
+- **The shape.** A closed surface needs some vertices that are not regular, more the more handles it has. The fewer the
+  squares, the larger the share of those: a cube at 3% cannot be more than 97.3% regular.
+- **Parts thinner than a square.** At very low densities (under 1% on the shoes) the lattice does not close around the
+  laces and the thin edges, and the rebuild falls back on the join for the whole model.
+- **A part of the model smaller than a square** may get no place.

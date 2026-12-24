@@ -79,7 +79,7 @@ export interface Stats {
 }
 
 // The stages a run reports are, in order: Reading the Surface, Finding Long Gaps, Ordering the Vertices, Laying
-// Directions, Simulating Surface Tension.
+// Directions, Planning the Squares, Simulating Surface Tension, Relaxing the Film.
 export type RunEvent =
   | { kind: 'progress'; stage: string; fraction: number }
   | { kind: 'snapshot'; pass: number; final: boolean; mesh: Snapshot; stats: Stats }
