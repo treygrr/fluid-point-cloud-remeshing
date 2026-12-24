@@ -1,0 +1,20 @@
+// The tabs on the right. To add one, register it here.
+import { shallowReactive } from 'vue'
+import type { Component } from 'vue'
+import ResultsPanel from './ResultsPanel.vue'
+
+export interface PanelTab {
+  id: string
+  label: string
+  component: Component       // fills the tab area, which scrolls; it stays alive while another tab is shown
+}
+
+export const panelTabs = shallowReactive<PanelTab[]>([])
+
+export function registerTab(tab: PanelTab): void {
+  const at = panelTabs.findIndex(t => t.id === tab.id)
+  if (at < 0) panelTabs.push(tab)
+  else panelTabs[at] = tab
+}
+
+registerTab({ id: 'results', label: 'Results', component: ResultsPanel })

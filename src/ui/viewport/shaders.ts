@@ -1,0 +1,64 @@
+// Small changes to the shaders of three.js materials, for what the drawing needs and the materials do not have.
+import type { IUniform, Material } from 'three'
+
+type Shader = Parameters<Material['onBeforeCompile']>[0]
+
+/** A change to a shader, with a name that tells the programs of differently changed materials apart. */
+export interface ShaderChange {
+  name: string
+  apply(shader: Shader): void
+}
+
+/** Applies the changes to a material when its program is built. */
+export function changeShader<M extends Material>(material: M, ...changes: ShaderChange[]): M {
+  material.onBeforeCompile = shader => {
+    for (const change of changes) change.apply(shader)
+  }
+  material.customProgramCacheKey = () => changes.map(change => change.name).join(',')
+  return material
+}
+
+function addToVertexMain(shader: Shader, uniforms: string, code: string): void {
+  const end = shader.vertexShader.lastIndexOf('}')
+  shader.vertexShader = `${uniforms}\n${shader.vertexShader.slice(0, end)}${code}\n}`
+}
+
+/** Gives every point the depth of one `lift.value` model units nearer to the eye, and leaves it where it is on the
+ *  screen. What is drawn so lies in front of a surface that it follows only roughly, as quads do on a curved model.
+ *  For a camera with perspective. */
+export function nearer(lift: IUniform<number>): ShaderChange {
+  return {
+    name: 'nearer',
+    apply(shader) {
+      shader.uniforms.nearerBy = lift
+      addToVertexMain(shader, 'uniform float nearerBy;', `
+  gl_Position.z = (gl_Position.z + projectionMatrix[2][2] * nearerBy) * gl_Position.w / (gl_Position.w - nearerBy);`)
+    },
+  }
+}
+
+/** Moves every vertex along its normal by its own `raisedBy`, in model units: a skin over the surface and over what
+ *  lies on it there. The geometry needs normals and one `raisedBy` per vertex. */
+export const RAISED: ShaderChange = {
+  name: 'raised',
+  apply(shader) {
+    shader.vertexShader = `attribute float raisedBy;\n${shader.vertexShader}`.replace(
+      '#include <begin_vertex>', '#include <begin_vertex>\n  transformed += normal * raisedBy;')
+  },
+}
+
+/** Darkens a box of side 1 around the origin along its twelve edges, so that boxes side by side are told apart. */
+export const BOX_EDGES: ShaderChange = {
+  name: 'boxEdges',
+  apply(shader) {
+    shader.vertexShader = `varying vec3 vInBox;\n${shader.vertexShader}`.replace(
+      '#include <begin_vertex>', '#include <begin_vertex>\n  vInBox = position;')
+    // On a face of the box one of the three distances is 0, and the middle one is the distance to the nearest edge.
+    shader.fragmentShader = `varying vec3 vInBox;\n${shader.fragmentShader}`.replace('#include <color_fragment>', `
+  #include <color_fragment>
+  vec3 toFace = 0.5 - abs(vInBox);
+  float toEdge = max(min(toFace.x, toFace.y), min(max(toFace.x, toFace.y), toFace.z));
+  float soft = fwidth(toEdge);
+  diffuseColor.rgb *= mix(0.42, 1.0, smoothstep(0.045 - soft, 0.045 + soft, toEdge));`)
+  },
+}

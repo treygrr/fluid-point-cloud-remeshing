@@ -1,0 +1,76 @@
+/* The look of the whole app: dark, compact, one accent colour. Components build on these classes and variables. */
+:root {
+  color-scheme: dark;
+  --bg: #1a1d23;
+  --panel: #23272f;
+  --panel-raised: #2c313b;
+  --field: #181b20;
+  --line: #373d48;
+  --text: #dde2ea;
+  --text-dim: #9aa3b2;
+  --accent: #f0913a;
+  --accent-text: #1b1206;
+  --good: #6fc388;
+  --bad: #f07a6a;
+  --warn: #ffc247;
+  font: 12px/1.35 system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: var(--text);
+  background: var(--bg);
+}
+
+* { box-sizing: border-box; }
+html, body, #app { height: 100%; margin: 0; overflow: hidden; }
+body { user-select: none; -webkit-user-select: none; }
+h2, h3, p, dl, dd { margin: 0; }
+
+button, select, input { font: inherit; color: inherit; }
+
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  height: 26px; padding: 0 9px; white-space: nowrap;
+  background: var(--panel-raised); border: 1px solid var(--line); border-radius: 4px; cursor: pointer;
+}
+.btn:hover:not(:disabled) { background: #384050; }
+.btn:disabled { color: #697181; cursor: default; }
+.btn.on, .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.btn.on:hover:not(:disabled), .btn.primary:hover:not(:disabled) { background: #ffa552; }
+.btn.primary:disabled { background: var(--panel-raised); border-color: var(--line); color: #697181; }
+.btn.small { height: 22px; padding: 0 7px; }
+.btn svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8;
+  stroke-linecap: round; stroke-linejoin: round; }
+
+.segmented { display: inline-flex; }
+.segmented .btn { border-radius: 0; margin-left: -1px; }
+.segmented .btn:first-child { border-radius: 4px 0 0 4px; margin-left: 0; }
+.segmented .btn:last-child { border-radius: 0 4px 4px 0; }
+
+.check { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; cursor: pointer; }
+.check input { margin: 0; width: 13px; height: 13px; }
+input[type='checkbox'], input[type='range'] { accent-color: var(--accent); }
+input[type='range'] { width: 100%; min-width: 0; height: 16px; margin: 0; }
+
+select, .field {
+  height: 22px; padding: 0 5px; min-width: 0;
+  background: var(--field); border: 1px solid var(--line); border-radius: 3px;
+}
+:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+
+.dim { color: var(--text-dim); }
+.num { font-variant-numeric: tabular-nums; }
+
+/* A control of a panel: name, slider, number. */
+.row { display: grid; grid-template-columns: 112px minmax(0, 1fr) 94px; align-items: center; gap: 7px; min-height: 26px; }
+.row > .wide { grid-column: 2 / 4; }
+.row > .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row.off { opacity: 0.45; }
+
+.group { border-bottom: 1px solid var(--line); padding: 0 10px 8px; }
+.group > summary, .group > h3 {
+  margin: 0 -10px; padding: 7px 10px 5px; list-style: none;
+  font-size: 12px; font-weight: 600; color: var(--text);
+}
+.group > summary { cursor: pointer; }
+.group > summary::-webkit-details-marker { display: none; }
+.group > summary::before { content: '▸'; display: inline-block; width: 13px; color: var(--text-dim); }
+.group[open] > summary::before { content: '▾'; }
+.group:not([open]):is(details) { padding-bottom: 2px; }
