@@ -13,7 +13,7 @@ import { Cloud, K, KIND, type RunContext } from './contract'
 import { readCross } from './cross'
 import { PointGrid } from './grid'
 import { CLEAN, lineScale } from './linescale'
-import { placesOf, type Places } from './places'
+import { flawsOf, placesOf, tidy, type Places } from './places'
 import { next3, planField, planMesh, prev3 } from './planfield'
 import { planGrid, planSizes } from './plangrid'
 import { triangulate } from './triangulate'
@@ -25,13 +25,15 @@ export const PLAN = {
   STEP: 0.5,             // of a side: how far apart the vertices along a hard line are
   CLEAR: 0.3,            // of a side: no other vertex this near to one of those
   FIRM: 100,             // how firmly a triangle at a hard line is turned along it
+  SIZES: [1, 1.02, 0.98, 1.04, 0.96, 1.07, 0.93, 1.1, 0.9],   // squares to a side of the asked size: what is tried
   CORNER: 0.6,           // of a side: a knot on a hard line this near to a corner of the model is on it
 } as const
 
 export interface Plan extends Places {
   /** xyz per knot: where it is held, on a hard line of the model or at its end; NaN for a knot that is free. */
   held: Float64Array
-  counts: { turned: number; over: number }
+  /** Vertices that the directions turn around, triangles that the lattice turns over, and squares that do not close. */
+  counts: { turned: number; over: number; flaws: number }
 }
 
 /** Yields the name of its stage before every step that takes long. */
@@ -161,10 +163,20 @@ export function* buildPlan(ctx: RunContext, stage: string, log: ((text: string) 
   const sizes = planSizes(m, directions, side)
   log?.(`sizes ${clock()}`)
   yield stage
-  const grid = planGrid(m, directions, sizes, lined > 0 ? hard : null, log)
+  const lay = planGrid(m, directions, sizes, lined > 0 ? hard : null, log)
   log?.(`grid ${clock()}`)
-  const places = placesOf(m, grid, hard)
-  log?.(`places ${places.count}, torn ${places.torn}, ${clock()}`)
+  // The density is a target. The lattice is laid with squares of the size that it asks for, and if they do not close
+  // everywhere, a little larger and smaller ones are tried: around a thin part there may be room for three squares and
+  // not for two and a half. The first that closes is taken, or the one with the fewest flaws.
+  let places: Places | null = null, over = 0, fewest = Infinity
+  for (const times of PLAN.SIZES) {
+    yield stage
+    const grid = lay(times), found = tidy(placesOf(m, grid, hard)), flaws = flawsOf(found.count, found.link, found.knot, found.knots)
+    log?.(`size 1/${times}: ${found.count} places, ${flaws} flaws, ${clock()}`)
+    if (flaws < fewest) { places = found; over = grid.over; fewest = flaws }
+    if (flaws === 0) break
+  }
+  if (!places) throw new Error('No squares could be laid over the model.')
 
   // ---- The knots on the hard lines: each on the line of the model itself, or on its corner.
   const holdAt = new Float64Array(places.knots * 3).fill(NaN)
@@ -204,5 +216,5 @@ export function* buildPlan(ctx: RunContext, stage: string, log: ((text: string) 
       if (which >= 0) for (let q = 0; q < 3; q++) holdAt[which * 3 + q] = P[v * 3 + q]
     }
   }
-  return { ...places, held: holdAt, counts: { turned: directions.counts.left, over: grid.over } }
+  return { ...places, held: holdAt, counts: { turned: directions.counts.left, over, flaws: fewest } }
 }

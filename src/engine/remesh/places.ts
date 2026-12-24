@@ -199,3 +199,79 @@ export function placesOf(m: PlanMesh, grid: PlanGrid, lines: Uint8Array | null =
     sizes: Float64Array.from(sz), link, back, hard, knot, knots, knotAt: Float64Array.from(knotAt), onLine: Uint8Array.from(onLine), torn,
   }
 }
+
+/** Two flaws that a lattice can have where two turns lie close together, taken out on the spot. A square that closes on
+ *  itself, two of its sides being one, goes, and the squares on its other two sides are put together. Two squares with
+ *  two sides in common, around a corner that nothing else is at, become one square. */
+export function tidy(places: Places): Places {
+  const { count, link, back, hard, knot, onLine } = places, gone = new Uint8Array(count)
+  const tie = (a: number, b: number): void => {
+    link[a] = b >> 2; back[a] = b & 3; link[b] = a >> 2; back[b] = a & 3
+    hard[a] = hard[b] = hard[a] | hard[b]
+  }
+  const other = (a: number): number => (link[a] >= 0 ? link[a] * 4 + back[a] : -1)
+  let left = 0
+  for (let again = true; again;) {
+    again = false
+    for (let q = 0; q < count; q++) for (let k = 0; k < 4 && !gone[q]; k++) {
+      const a = q * 4 + k, b = q * 4 + ((k + 1) & 3), c = q * 4 + ((k + 2) & 3), d = q * 4 + ((k + 3) & 3)
+      if (other(a) === b) {
+        const x = other(c), y = other(d)
+        if (x < 0 || y < 0 || x === d) continue
+        tie(x, y)
+        gone[q] = 1; again = true
+        continue
+      }
+      const r = link[a]
+      if (r < 0 || r === q || onLine[knot[a]]) continue
+      const t = back[a]
+      if (other(b) !== r * 4 + ((t + 3) & 3)) continue
+      const e = r * 4 + ((t + 1) & 3), f = r * 4 + ((t + 2) & 3), x = other(e), y = other(f)
+      if (x < 0 || y < 0 || x >> 2 === q || y >> 2 === q || x >> 2 === r) continue
+      hard[a] = hard[e]; hard[b] = hard[f]
+      tie(a, x); tie(b, y)
+      knot[a] = knot[e]
+      for (let i = 0; i < 3; i++) places.positions[q * 3 + i] = (places.positions[q * 3 + i] + places.positions[r * 3 + i]) / 2
+      gone[r] = 1; again = true
+    }
+  }
+  // Without what went.
+  const to = new Int32Array(count).fill(-1), use = new Int32Array(places.knots).fill(-1)
+  for (let q = 0; q < count; q++) if (!gone[q]) to[q] = left++
+  if (left === count) return places
+  let knots = 0
+  const keep = <A extends Float64Array | Int32Array | Uint8Array>(from: A, wide: number): A => {
+    const out = new (from.constructor as new (n: number) => A)(left * wide)
+    for (let q = 0; q < count; q++) if (to[q] >= 0) for (let i = 0; i < wide; i++) out[to[q] * wide + i] = from[q * wide + i]
+    return out
+  }
+  const links = keep(link, 4), ties = keep(knot, 4), knotAt: number[] = [], lined: number[] = []
+  for (let a = 0; a < left * 4; a++) {
+    if (links[a] >= 0) links[a] = to[links[a]]
+    const k = ties[a]
+    if (use[k] < 0) { use[k] = knots++; knotAt.push(places.knotAt[k * 3], places.knotAt[k * 3 + 1], places.knotAt[k * 3 + 2]); lined.push(onLine[k]) }
+    ties[a] = use[k]
+  }
+  return {
+    count: left, positions: keep(places.positions, 3), normals: keep(places.normals, 3), axes: keep(places.axes, 3), sizes: keep(places.sizes, 1),
+    link: links, back: keep(back, 4), hard: keep(hard, 4), knot: ties, knots, knotAt: Float64Array.from(knotAt), onLine: Uint8Array.from(lined), torn: places.torn,
+  }
+}
+
+/** How many squares do not close with those around them: one with something missing on a side, one with a corner twice,
+ *  and one with a side that another square has too, the same way round. Without any the squares are a sound surface. */
+export function flawsOf(count: number, link: ArrayLike<number>, knot: ArrayLike<number>, knots: number): number {
+  const sides = new Set<number>()
+  let flaws = 0
+  for (let i = 0; i < count; i++) {
+    const o = i * 4
+    let sound = true
+    for (let s = 0; s < 4; s++) {
+      const a = knot[o + ((s + 3) & 3)], b = knot[o + s], key = a * knots + b
+      if (link[o + s] === -1 || a === b || a === knot[o + ((s + 1) & 3)] || sides.has(key)) sound = false
+      sides.add(key)
+    }
+    if (!sound) flaws++
+  }
+  return flaws
+}

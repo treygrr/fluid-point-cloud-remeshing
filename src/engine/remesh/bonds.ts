@@ -7,7 +7,7 @@
 import { NO_ORIGIN, SET, type Cloud, type RunContext } from './contract'
 import { PointGrid } from './grid'
 import type { Plan } from './plan'
-import { moveSphere, tension, type Fluid } from './tension'
+import { moveSphere, setRest, tension, type Fluid } from './tension'
 
 export const G = {
   SUPPLY: 3,             // sides: a place takes the loose sphere nearest to it within this; else one is made for it
@@ -137,5 +137,6 @@ export class Growth {
     }
     fluid.knots = plan.knots
     fluid.held = plan.held
+    setRest(cloud, fluid, plan.knotAt)
   }
 }

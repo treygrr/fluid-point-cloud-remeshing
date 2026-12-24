@@ -20,15 +20,15 @@ export interface PlanGrid {
   /** Quarter turns and whole steps across the edge that a corner faces: here = turned(beyond, spin) + step. */
   spin: Int8Array
   step: Int32Array              // 2 per corner
-  /** 1 per corner that faces an edge of the cut. */
-  seam: Uint8Array
   /** The side of a square per triangle, as it was asked for. */
   side: Float64Array
-  /** Triangles that the grid turns over, and how many whole numbers were chosen. */
+  /** Triangles that the grid turns over, and what it costs that numbers have to be whole. */
   over: number
-  whole: number
   energy: number
 }
+
+/** Lays the lattice with squares whose sides are 1 / times as long as was asked for. */
+export type Lay = (times: number) => PlanGrid
 
 export const PG = {
   /** The size of a square may follow the bend of the surface down to and up to this many times the mean. */
@@ -37,8 +37,6 @@ export const PG = {
   GROUND: 1e-9,
   /** How firmly a hard line of the model is held on a line of the lattice. */
   LINE: 1e3,
-  /** Rounds in which triangles that came out squeezed or turned over are made stiffer. */
-  STIFFER: 0,
 } as const
 
 /** A quarter turn n times over, of a pair. */
@@ -104,8 +102,9 @@ export function planSizes(m: PlanMesh, field: PlanField, mean: number): Float64A
   return side
 }
 
-/** `lines`: per corner, 1 if the edge that it faces is a hard line of the model or a border. */
-export function planGrid(m: PlanMesh, field: PlanField, side: Float64Array, lines: Uint8Array | null = null, log: ((text: string) => void) | null = null): PlanGrid {
+/** Everything but the whole numbers is worked off here, once; the lattice can then be laid at any size at little cost.
+ *  `lines`: per corner, 1 if the edge that it faces is a hard line of the model or a border. */
+export function planGrid(m: PlanMesh, field: PlanField, side: Float64Array, lines: Uint8Array | null = null, log: ((text: string) => void) | null = null): Lay {
   const { V, T, tv, op, pos } = m, C = T * 3, around = field.around
 
   // ---- Comb: every triangle takes the quarter turn that makes it look the way of the one it is reached from.
@@ -265,49 +264,39 @@ export function planGrid(m: PlanMesh, field: PlanField, side: Float64Array, line
     for (let i = termStart[c]; i < termStart[c + 1]; i++) pair(2 * V + 2 * (S + termB[i]), termR[i], q, f)
   }
   const cot = cotangents(m)
-  const stiff = new Float64Array(T).fill(1)
-  const build = (): void => {
-    solver.clear()
-    for (let c = 0; c < C; c++) {
-      const t = (c / 3) | 0, a = next3(c), b = prev3(c), h = side[t], pa = tv[a] * 3, pb = tv[b] * 3
-      const ex = pos[pb] - pos[pa], ey = pos[pb + 1] - pos[pa + 1], ez = pos[pb + 2] - pos[pa + 2], w = cot[c] / 2 * stiff[t]
-      for (let q = 0; q < 2; q++) {
-        const d = q === 0 ? ux : vx, want = (ex * d[t * 3] + ey * d[t * 3 + 1] + ez * d[t * 3 + 2]) / h
+  const began = performance.now()
+  for (let c = 0; c < C; c++) {
+    const t = (c / 3) | 0, a = next3(c), b = prev3(c), h = side[t], pa = tv[a] * 3, pb = tv[b] * 3
+    const ex = pos[pb] - pos[pa], ey = pos[pb + 1] - pos[pa + 1], ez = pos[pb + 2] - pos[pa + 2], w = cot[c] / 2
+    for (let q = 0; q < 2; q++) {
+      const d = q === 0 ? ux : vx, want = (ex * d[t * 3] + ey * d[t * 3 + 1] + ez * d[t * 3 + 2]) / h
+      n = 0
+      corner(b, q, 1); corner(a, q, -1)
+      solver.square(vars, coefs, n, w, want)
+    }
+    if (held && held.across[c] >= 0) {
+      n = 0
+      corner(b, held.across[c], 1); corner(a, held.across[c], -1)
+      solver.square(vars, coefs, n, PG.LINE, 0)
+      if (held.first[c] >= 0) {
         n = 0
-        corner(b, q, 1); corner(a, q, -1)
-        solver.square(vars, coefs, n, w, want)
-      }
-      if (held && held.across[c] >= 0) {
-        n = 0
-        corner(b, held.across[c], 1); corner(a, held.across[c], -1)
+        corner(a, held.across[c], 1); put(2 * V + 2 * (S + B) + held.first[c], -1)
         solver.square(vars, coefs, n, PG.LINE, 0)
-        if (held.first[c] >= 0) {
-          n = 0
-          corner(a, held.across[c], 1); put(2 * V + 2 * (S + B) + held.first[c], -1)
-          solver.square(vars, coefs, n, PG.LINE, 0)
-        }
       }
     }
-    solver.factor(PG.GROUND)
   }
+  solver.factor(PG.GROUND)
+  log?.(`factor ${Math.round(performance.now() - began)} ms`)
 
   // ---- Which of the late numbers are free: around every vertex of the cut the steps have to add up.
   const free = freeNumbers(closing, S, B, H, lateOf, branchFrom, branchTo, log)
 
-  let chosen: Float64Array = new Float64Array(late), energy = 0, over = 0
-  const uv = new Float64Array(C * 2)
-  for (let round = 0; ; round++) {
-    let t0 = performance.now()
-    build()
-    log?.(`factor ${Math.round(performance.now() - t0)} ms`)
-    t0 = performance.now()
-    const best = chooseWhole(solver.left, solver.wide, free, round === 0 ? null : chosen)
-    chosen = best.y; energy = best.energy
-    log?.(`whole numbers: ${free.count} free, energy relaxed ${best.relaxed.toFixed(2)} rounded ${best.rounded.toFixed(2)} bettered ${best.energy.toFixed(2)} in ${best.steps} steps, ${Math.round(performance.now() - t0)} ms`)
-    const x = solver.back(chosen)
+  const whole = wholeNumbers(solver.left, solver.wide, free)
+  return times => {
+    const { y: chosen, relaxed, energy, steps } = whole(times), x = solver.back(chosen, times), uv = new Float64Array(C * 2)
     for (let c = 0; c < C; c++) {
-      const v = tv[c], l = lateOf[v]
-      const a = l >= 0 ? chosen[2 * l] : x[2 * v], b = l >= 0 ? chosen[2 * l + 1] : x[2 * v + 1], r = rot[c]
+      const v = tv[c], l = lateOf[v], r = rot[c]
+      const a = l >= 0 ? chosen[2 * l] : x[2 * v], b = l >= 0 ? chosen[2 * l + 1] : x[2 * v + 1]
       let s = turnedX(r, a, b), t = turnedY(r, a, b)
       for (let i = termStart[c]; i < termStart[c + 1]; i++) {
         const p = chosen[2 * (S + termB[i])], q = chosen[2 * (S + termB[i]) + 1]
@@ -315,32 +304,25 @@ export function planGrid(m: PlanMesh, field: PlanField, side: Float64Array, line
       }
       uv[c * 2] = s; uv[c * 2 + 1] = t
     }
-    over = 0
+    let over = 0
     for (let t = 0; t < T; t++) {
       const o = t * 6, d = (uv[o + 2] - uv[o]) * (uv[o + 5] - uv[o + 1]) - (uv[o + 3] - uv[o + 1]) * (uv[o + 4] - uv[o])
       if (d <= 0) over++
     }
-    log?.(`turned over ${over} of ${T}`)
-    if (round >= PG.STIFFER || over === 0) break
-    for (let t = 0; t < T; t++) {
-      const o = t * 6, d = (uv[o + 2] - uv[o]) * (uv[o + 5] - uv[o + 1]) - (uv[o + 3] - uv[o + 1]) * (uv[o + 4] - uv[o])
-      const asked = 2 * m.area[t] / (side[t] * side[t]), ratio = d / Math.max(asked, 1e-300)
-      if (ratio < 0.25) stiff[t] = Math.min(64, stiff[t] * (ratio <= 0 ? 3 : 1.7))
+    const step = new Int32Array(C * 2)
+    for (let c = 0; c < C; c++) {
+      const b = branch[c]
+      if (b < 0) continue
+      const p = chosen[2 * (S + b)], q = chosen[2 * (S + b) + 1]
+      if (along[c]) { step[c * 2] = p; step[c * 2 + 1] = q } else {
+        // beyond = turned(here, k) + step, so here = turned(beyond - step, -k)
+        const k = 4 - spin[op[c]]
+        step[c * 2] = Math.round(turnedX(k, -p, -q)); step[c * 2 + 1] = Math.round(turnedY(k, -p, -q))
+      }
     }
+    log?.(`${times.toFixed(3)} squares to a side: ${free.count} whole numbers, energy ${relaxed.toFixed(2)} to ${energy.toFixed(2)}, ${steps} steps, turned over ${over} of ${T}`)
+    return { uv, spin, step, side: Float64Array.from(side, h => h / times), over, energy: energy - relaxed }
   }
-
-  const step = new Int32Array(C * 2)
-  for (let c = 0; c < C; c++) {
-    const b = branch[c]
-    if (b < 0) continue
-    const p = chosen[2 * (S + b)], q = chosen[2 * (S + b) + 1]
-    if (along[c]) { step[c * 2] = p; step[c * 2 + 1] = q } else {
-      // beyond = turned(here, k) + step, so here = turned(beyond - step, -k)
-      const k = 4 - spin[op[c]]
-      step[c * 2] = Math.round(turnedX(k, -p, -q)); step[c * 2 + 1] = Math.round(turnedY(k, -p, -q))
-    }
-  }
-  return { uv, spin, step, seam, side, over, whole: free.count, energy }
 }
 
 /** The neighbours of every vertex, each once, both ways, also along a border. */
@@ -515,9 +497,9 @@ function freeNumbers(
 
 /** The whole numbers that cost least, as near as rounding one by one and then steps of one can find them. `left` is
  *  what the solver left: half y·A·y - r·y, r in the last row. */
-function chooseWhole(left: Float64Array, wide: number, free: Free, from: Float64Array | null): { y: Float64Array; relaxed: number; rounded: number; energy: number; steps: number } {
+function wholeNumbers(left: Float64Array, wide: number, free: Free): (times: number) => { y: Float64Array; relaxed: number; energy: number; steps: number } {
   const { count: n, late, start, of, coef } = free
-  const A = new Float64Array(n * n), r = new Float64Array(n)
+  const A = new Float64Array(n * n), asked = new Float64Array(n)
   // Z' A Z, by way of A Z.
   const AZ = new Float64Array(late * n)
   for (let i = 0; i < late; i++) for (let j = 0; j < late; j++) {
@@ -528,62 +510,61 @@ function chooseWhole(left: Float64Array, wide: number, free: Free, from: Float64
   for (let i = 0; i < late; i++) for (let e = start[i]; e < start[i + 1]; e++) {
     const f = coef[e], to = of[e] * n
     for (let k = 0; k < n; k++) A[to + k] += f * AZ[i * n + k]
-    r[of[e]] += f * left[late * wide + i]
+    asked[of[e]] += f * left[late * wide + i]
   }
   for (let i = 0; i < n; i++) A[i * n + i] += 1e-9
-  // The inverse, and with it where the numbers would lie if they did not have to be whole.
-  const P = invert(A, n), z = new Float64Array(n)
-  for (let i = 0; i < n; i++) { let s = 0; for (let k = 0; k < n; k++) s += P[i * n + k] * r[k]; z[i] = s }
-  const cost = (x: Float64Array): number => { let e = 0; for (let i = 0; i < n; i++) { let s = 0; for (let k = 0; k < n; k++) s += A[i * n + k] * x[k]; e += x[i] * (0.5 * s - r[i]) } return e }
-  const relaxed = cost(z), whole = new Float64Array(n), done = new Uint8Array(n)
-  if (from) {
-    // Later rounds start at the numbers there were.
-    for (let i = 0; i < late; i++) if (start[i + 1] - start[i] === 1 && coef[start[i]] === 1) whole[of[start[i]]] = from[i]
-  } else for (let k = 0; k < n; k++) {
-    // The surest: where the other whole number would cost most more.
-    let best = -1, most = -Infinity
-    for (let i = 0; i < n; i++) {
-      if (done[i]) continue
-      const off = Math.abs(z[i] - Math.round(z[i])), sure = (1 - 2 * off) / Math.max(P[i * n + i], 1e-300)
-      if (sure > most) { most = sure; best = i }
-    }
-    const value = Math.round(z[best]), d = (value - z[best]) / P[best * n + best]
-    whole[best] = value; done[best] = 1
-    const row = P.slice(best * n, best * n + n), p = row[best]
-    for (let i = 0; i < n; i++) if (!done[i]) z[i] += row[i] * d
-    z[best] = value
-    for (let i = 0; i < n; i++) {
-      if (done[i] || row[i] === 0) continue
-      const f = row[i] / p, o = i * n
-      for (let j = 0; j < n; j++) P[o + j] -= f * row[j]
-    }
-  }
-  const rounded = cost(whole)
-  // Steps of one, alone and two at a time, as long as they gain.
-  const slope = new Float64Array(n)
-  for (let i = 0; i < n; i++) { let s = -r[i]; for (let k = 0; k < n; k++) s += A[i * n + k] * whole[k]; slope[i] = s }
-  let steps = 0
-  for (; steps < 20 * n + 100; steps++) {
-    let gain = -1e-7, a = -1, b = -1, sa = 0, sb = 0
-    for (let i = 0; i < n; i++) {
-      const si = slope[i] > 0 ? -1 : 1, one = 0.5 * A[i * n + i] + si * slope[i]
-      if (one < gain) { gain = one; a = i; sa = si; b = -1 }
-      for (let s = -1; s <= 1; s += 2) {
-        const alone = 0.5 * A[i * n + i] + s * slope[i]
-        for (let j = i + 1; j < n; j++) {
-          const cross = A[i * n + j] * s + slope[j], sj = cross > 0 ? -1 : 1, two = alone + 0.5 * A[j * n + j] + sj * cross
-          if (two < gain) { gain = two; a = i; sa = s; b = j; sb = sj }
-        }
+  const inverse = invert(A, n)
+  return times => {
+    // Where the numbers would lie if they did not have to be whole.
+    const P = inverse.slice(), r = asked.map(value => value * times), z = new Float64Array(n)
+    for (let i = 0; i < n; i++) { let s = 0; for (let k = 0; k < n; k++) s += P[i * n + k] * r[k]; z[i] = s }
+    const cost = (x: Float64Array): number => { let e = 0; for (let i = 0; i < n; i++) { let s = 0; for (let k = 0; k < n; k++) s += A[i * n + k] * x[k]; e += x[i] * (0.5 * s - r[i]) } return e }
+    const relaxed = cost(z), whole = new Float64Array(n), done = new Uint8Array(n)
+    for (let k = 0; k < n; k++) {
+      // The surest: where the other whole number would cost most more.
+      let best = -1, most = -Infinity
+      for (let i = 0; i < n; i++) {
+        if (done[i]) continue
+        const off = Math.abs(z[i] - Math.round(z[i])), sure = (1 - 2 * off) / Math.max(P[i * n + i], 1e-300)
+        if (sure > most) { most = sure; best = i }
+      }
+      const value = Math.round(z[best]), d = (value - z[best]) / P[best * n + best]
+      whole[best] = value; done[best] = 1
+      const row = P.slice(best * n, best * n + n), p = row[best]
+      for (let i = 0; i < n; i++) if (!done[i]) z[i] += row[i] * d
+      z[best] = value
+      for (let i = 0; i < n; i++) {
+        if (done[i] || row[i] === 0) continue
+        const f = row[i] / p, o = i * n
+        for (let j = 0; j < n; j++) P[o + j] -= f * row[j]
       }
     }
-    if (a < 0) break
-    whole[a] += sa
-    for (let i = 0; i < n; i++) slope[i] += sa * A[i * n + a]
-    if (b >= 0) { whole[b] += sb; for (let i = 0; i < n; i++) slope[i] += sb * A[i * n + b] }
+    // Steps of one, alone and two at a time, as long as they gain.
+    const slope = new Float64Array(n)
+    for (let i = 0; i < n; i++) { let s = -r[i]; for (let k = 0; k < n; k++) s += A[i * n + k] * whole[k]; slope[i] = s }
+    let steps = 0
+    for (; steps < 20 * n + 100; steps++) {
+      let gain = -1e-7, a = -1, b = -1, sa = 0, sb = 0
+      for (let i = 0; i < n; i++) {
+        const si = slope[i] > 0 ? -1 : 1, one = 0.5 * A[i * n + i] + si * slope[i]
+        if (one < gain) { gain = one; a = i; sa = si; b = -1 }
+        for (let s = -1; s <= 1; s += 2) {
+          const alone = 0.5 * A[i * n + i] + s * slope[i]
+          for (let j = i + 1; j < n; j++) {
+            const cross = A[i * n + j] * s + slope[j], sj = cross > 0 ? -1 : 1, two = alone + 0.5 * A[j * n + j] + sj * cross
+            if (two < gain) { gain = two; a = i; sa = s; b = j; sb = sj }
+          }
+        }
+      }
+      if (a < 0) break
+      whole[a] += sa
+      for (let i = 0; i < n; i++) slope[i] += sa * A[i * n + a]
+      if (b >= 0) { whole[b] += sb; for (let i = 0; i < n; i++) slope[i] += sb * A[i * n + b] }
+    }
+    const y = new Float64Array(late)
+    for (let i = 0; i < late; i++) for (let e = start[i]; e < start[i + 1]; e++) y[i] += coef[e] * whole[of[e]]
+    return { y, relaxed, energy: cost(whole), steps }
   }
-  const y = new Float64Array(late)
-  for (let i = 0; i < late; i++) for (let e = start[i]; e < start[i + 1]; e++) y[i] += coef[e] * whole[of[e]]
-  return { y, relaxed, rounded, energy: cost(whole), steps }
 }
 
 /** The inverse of a symmetric positive matrix. */

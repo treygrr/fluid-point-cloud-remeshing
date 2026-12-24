@@ -159,7 +159,10 @@ export class Frontal {
         if (row) for (const [l, pair] of row) { const b = lateLocal[l]; F[b * m + a] += pair[0]; F[b * m + a + 1] += pair[1] }
       }
       for (const c of parts) {
-        const below = pieces[c], U = passed[c]!, n = below.rest.length * 2 + below.late.length + 1, at = new Int32Array(n)
+        const below = pieces[c], U = passed[c]
+        // Nothing was above that piece: it has given what was left to the late numbers already.
+        if (!U) continue
+        const n = below.rest.length * 2 + below.late.length + 1, at = new Int32Array(n)
         for (let i = 0; i < below.rest.length; i++) { at[i * 2] = local[below.rest[i]]; at[i * 2 + 1] = at[i * 2] + 1 }
         for (let i = 0; i < below.late.length; i++) at[below.rest.length * 2 + i] = lateLocal[below.late[i]]
         at[n - 1] = m - 1
@@ -188,13 +191,15 @@ export class Frontal {
     }
   }
 
-  /** The numbers of the vertices, two each, when the late ones are `chosen`. */
-  back(chosen: Float64Array): Float64Array {
+  /** The numbers of the vertices, two each, when the late ones are `chosen`, and every g of square() is `times` what it
+   *  was. */
+  back(chosen: Float64Array, times = 1): Float64Array {
     const { pieces } = this, x = new Float64Array(this.count * 2)
     for (let p = pieces.length - 1; p >= 0; p--) {
       const { own, rest, late, size: m, panel: L } = pieces[p], k = own.length * 2
       if (!L || k === 0) continue
       const y = L.slice((m - 1) * k, m * k)
+      if (times !== 1) for (let j = 0; j < k; j++) y[j] *= times
       const take = (row: number, value: number): void => { for (let j = 0, o = row * k; j < k; j++) y[j] -= L[o + j] * value }
       for (let i = 0; i < rest.length; i++) { take(k + i * 2, x[rest[i] * 2]); take(k + i * 2 + 1, x[rest[i] * 2 + 1]) }
       for (let i = 0; i < late.length; i++) take(k + rest.length * 2 + i, chosen[late[i]])

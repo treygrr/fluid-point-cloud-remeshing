@@ -10,6 +10,7 @@ import type { Snapshot } from '../types'
 import { Cloud, KIND, NO_ORIGIN, type RunContext } from './contract'
 import { readCross } from './cross'
 import { join } from './join'
+import { flawsOf } from './places'
 import type { Film, Fluid } from './tension'
 
 export interface Rebuilt {
@@ -20,24 +21,6 @@ export interface Rebuilt {
   direct: boolean
 }
 
-/** Whether the squares make a surface by themselves: each has four corners, no side is used twice the same way, and
- *  a side with a square on one side only is at an end of the model. */
-function closes(cloud: Cloud, fluid: Fluid): boolean {
-  const { knot, knots, link } = fluid, sides = new Set<number>()
-  for (let i = 0; i < cloud.count; i++) {
-    const o = i * 4
-    for (let s = 0; s < 4; s++) {
-      if (link[o + s] === -1) return false
-      const a = knot[o + ((s + 3) & 3)], b = knot[o + s]
-      if (a === b || a === knot[o + ((s + 1) & 3)]) return false
-      const key = a * knots + b
-      if (sides.has(key)) return false
-      sides.add(key)
-    }
-  }
-  return true
-}
-
 /** The quads: yields the name of each stage before it starts. */
 export function* rebuild(ctx: RunContext, cloud: Cloud, fluid: Fluid, film: Film): Generator<string, Rebuilt> {
   const { knots, points, normals, held } = film, corner = fluid.knot
@@ -46,7 +29,7 @@ export function* rebuild(ctx: RunContext, cloud: Cloud, fluid: Fluid, film: Film
   const sizes = new Float32Array(knots), axes = new Float32Array(knots * 3), n = new Uint16Array(knots), hit = new SurfaceHit()
   for (let a = 0; a < cloud.count * 4; a++) { sizes[corner[a]] += cloud.sizes[a >> 2]; n[corner[a]]++ }
   for (let k = 0; k < knots; k++) sizes[k] /= n[k] || 1
-  if (closes(cloud, fluid)) {
+  if (flawsOf(cloud.count, fluid.link, corner, knots) === 0) {
     const kinds = new Uint8Array(knots)
     for (let a = cloud.count * 4 - 1; a >= 0; a--) for (let q = 0; q < 3; q++) axes[corner[a] * 3 + q] = cloud.axes[(a >> 2) * 3 + q]
     for (let k = 0; k < knots; k++) kinds[k] = held[k] ? KIND.LINE : KIND.FREE

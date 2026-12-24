@@ -45,7 +45,7 @@ export const PF = {
   /** How firmly a triangle keeps the direction that is read from the model, against being like its neighbours. */
   KEEP: 0.02,
   /** A pair of opposite turns is taken away if the two are within this many sides of a square. */
-  PAIR: 4,
+  PAIR: 8,
   /** How firmly the directions keep to the smoothed ones when the pairs are taken away. */
   HOLD: 0.02,
 } as const

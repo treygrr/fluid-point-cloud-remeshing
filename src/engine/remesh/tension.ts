@@ -1,7 +1,7 @@
 // Surface tension (docs/DESIGN.md): every point of the cloud is a sphere that holds a square. The square lies in the
 // surface under the sphere, and its four corners are the anchors of the sphere. On each side of its square a sphere is
-// connected to another one, and surface tension pulls it to where those four want it, a side from each. On the hard
-// lines of the model the film is held, as a wet film is held on a sharp rim.
+// connected to another one, and surface tension holds it to where those four want it, as far from each as the film was
+// made. On the hard lines of the model the film is held, as a wet film is held on a sharp rim.
 //
 // What is connected to what is said by the plan (plan.ts) and never changes; how the spheres come into the film is in
 // bonds.ts.
@@ -12,7 +12,8 @@ import { K, type Cloud, type RunContext } from './contract'
 export const T = {
   STEP: 0.5,             // the part of the way that a sphere goes in a round
   MOVE_CAP: 0.5,         // of a side: the furthest that a sphere goes in a round
-  HELD: 2,               // the line that a side is held on pulls this many times as hard as a sphere: it is half as far
+  ASIDE: 0.25,           // of a side: a knot goes this much further for a surface that faces the way its spheres do
+  STILL: 1e-4,           // of a side: a sphere that would go less far than this is at rest
 } as const
 
 /** Fluid.link of a side that nothing is connected to, and of one where the model ends. */
@@ -65,6 +66,11 @@ export class Fluid {
    *  there is tied into. Spheres that are connected around a corner share a knot. */
   knot: Int32Array
   knots = 0
+  /** What every sphere is at rest with, in the frame of its own square (along its axis, along normal x axis, along its
+   *  normal): two numbers per side for where the sphere there is, or the middle of the side that is held on a line, and
+   *  three per corner for where its anchor is. */
+  rest: Float32Array = new Float32Array(0)
+  anchor: Float32Array = new Float32Array(0)
   /** xyz per knot: where it is held, on a hard line; NaN for one that is free. */
   held: Float64Array = new Float64Array(0)
   /** Spheres that were made for a place that no loose sphere was near, and spheres that no place was left for. */
@@ -80,41 +86,63 @@ export class Fluid {
   }
 }
 
+/** Where what is on side s of sphere i lies, from the middle of the sphere: the next sphere, or the middle of the side
+ *  where that is held on a line. False if there is nothing. */
+let dx = 0, dy = 0, dz = 0
+function beside(cloud: Cloud, fluid: Fluid, i: number, s: number): boolean {
+  const { positions: p } = cloud, { link, hard, knot, held } = fluid, o = i * 3
+  if (hard[i * 4 + s]) {
+    const a = knot[i * 4 + ((s + 3) & 3)] * 3, b = knot[i * 4 + s] * 3
+    if (held[a] === held[a] && held[b] === held[b]) {
+      dx = (held[a] + held[b]) / 2 - p[o]; dy = (held[a + 1] + held[b + 1]) / 2 - p[o + 1]; dz = (held[a + 2] + held[b + 2]) / 2 - p[o + 2]
+      return true
+    }
+  }
+  const j = link[i * 4 + s] * 3
+  if (j < 0) return false
+  dx = p[j] - p[o]; dy = p[j + 1] - p[o + 1]; dz = p[j + 2] - p[o + 2]
+  return true
+}
+
+/** The film is at rest as it is: every sphere takes note of what is around it and of where its anchors are, `points`
+ *  being the knots. From here on surface tension brings back what is moved out of this shape. */
+export function setRest(cloud: Cloud, fluid: Fluid, points: ArrayLike<number>): void {
+  const { count, positions: p, normals: n, axes } = cloud, { knot } = fluid
+  const rest = fluid.rest = new Float32Array(count * 8), anchor = fluid.anchor = new Float32Array(count * 12)
+  for (let i = 0; i < count; i++) {
+    const o = i * 3, nx = n[o], ny = n[o + 1], nz = n[o + 2], ux = axes[o], uy = axes[o + 1], uz = axes[o + 2]
+    const vx = ny * uz - nz * uy, vy = nz * ux - nx * uz, vz = nx * uy - ny * ux
+    for (let s = 0; s < 4; s++) {
+      if (beside(cloud, fluid, i, s)) { rest[i * 8 + s * 2] = dx * ux + dy * uy + dz * uz; rest[i * 8 + s * 2 + 1] = dx * vx + dy * vy + dz * vz }
+      const k = knot[i * 4 + s] * 3, x = points[k] - p[o], y = points[k + 1] - p[o + 1], z = points[k + 2] - p[o + 2], a = i * 12 + s * 3
+      anchor[a] = x * ux + y * uy + z * uz; anchor[a + 1] = x * vx + y * vy + z * vz; anchor[a + 2] = x * nx + y * ny + z * nz
+    }
+  }
+}
+
 /** One round of surface tension on sphere i: it goes `step` of the way to where what is on its sides wants it, and its
- *  square turns so that its sides look that way. Returns how far it went, in sides. */
+ *  square turns with them. Returns how far it went, in sides. */
 function pull(ctx: RunContext, cloud: Cloud, fluid: Fluid, i: number, step: number): number {
-  const { positions: p, normals: n, axes, sizes } = cloud, { link, hard, knot, held } = fluid
+  const { positions: p, normals: n, axes, sizes } = cloud, { rest } = fluid
   const o = i * 3, hi = sizes[i], px = p[o], py = p[o + 1], pz = p[o + 2]
   const nx = n[o], ny = n[o + 1], nz = n[o + 2], ux = axes[o], uy = axes[o + 1], uz = axes[o + 2]
   const vx = ny * uz - nz * uy, vy = nz * ux - nx * uz, vz = nx * uy - ny * ux
-  // a, b: where it is wanted, along both of its axes; c, d: which way its first side is wanted to look.
+  // a, b: where it is wanted, along both of its axes; c, d: how its square is wanted to turn.
   let a = 0, b = 0, w = 0, c = 0, d = 0
   for (let s = 0; s < 4; s++) {
-    const j = link[i * 4 + s]
-    let dx = 0, dy = 0, dz = 0, rest = 0, weight = 1
-    const k0 = hard[i * 4 + s] ? knot[i * 4 + ((s + 3) & 3)] * 3 : -1, k1 = k0 >= 0 ? knot[i * 4 + s] * 3 : -1
-    if (k0 >= 0 && held[k0] === held[k0] && held[k1] === held[k1]) {
-      // Held on a line: it wants to be half a side from the middle of that side.
-      dx = (held[k0] + held[k1]) / 2 - px; dy = (held[k0 + 1] + held[k1 + 1]) / 2 - py; dz = (held[k0 + 2] + held[k1 + 2]) / 2 - pz
-      rest = hi / 2; weight = T.HELD
-    } else if (j >= 0) {
-      const q = j * 3
-      dx = p[q] - px; dy = p[q + 1] - py; dz = p[q + 2] - pz
-      rest = (hi + sizes[j]) / 2
-    } else continue
-    const da = dx * ux + dy * uy + dz * uz, db = dx * vx + dy * vy + dz * vz, l = Math.sqrt(da * da + db * db) || 1
-    a += weight * (s === 0 ? da - rest : s === 2 ? da + rest : da)
-    b += weight * (s === 1 ? db - rest : s === 3 ? db + rest : db)
-    w += weight
-    // Side s looks a quarter turn s times over from the first one.
-    if (s === 0) { c += da / l; d += db / l } else if (s === 1) { c += db / l; d -= da / l } else if (s === 2) { c -= da / l; d -= db / l } else { c -= db / l; d += da / l }
+    if (!beside(cloud, fluid, i, s)) continue
+    const ra = rest[i * 8 + s * 2], rb = rest[i * 8 + s * 2 + 1]
+    const da = dx * ux + dy * uy + dz * uz, db = dx * vx + dy * vy + dz * vz
+    a += da - ra; b += db - rb; w++
+    c += ra * da + rb * db; d += ra * db - rb * da
   }
-  if (!(w > 0)) return 0
+  if (w === 0) return 0
   let ma = (step * a) / w, mb = (step * b) / w
   const length = Math.sqrt(ma * ma + mb * mb), cap = T.MOVE_CAP * hi
+  if (length < T.STILL * hi) return 0
   if (length > cap) { ma *= cap / length; mb *= cap / length }
-  if (length > 0 && !moveSphere(ctx, cloud, i, px + ma * ux + mb * vx, py + ma * uy + mb * vy, pz + ma * uz + mb * vz)) return 0
-  if (c * c + d * d > 1e-6) turn(cloud, i, c * ux + d * vx, c * uy + d * vy, c * uz + d * vz)
+  if (!moveSphere(ctx, cloud, i, px + ma * ux + mb * vx, py + ma * uy + mb * vy, pz + ma * uz + mb * vz)) return 0
+  if (c * c + d * d > 0) turn(cloud, i, c * ux + d * vx, c * uy + d * vy, c * uz + d * vz)
   return Math.hypot(p[o] - px, p[o + 1] - py, p[o + 2] - pz) / hi
 }
 
@@ -142,30 +170,32 @@ export interface Film {
                                         // Counter-clockwise seen from outside, from the corner along both axes
 }
 
-/** Where the knots are: each between the spheres that share it, on the surface; or where it is held. */
+/** Where the knots are: each in the middle of the anchors that are tied into it, on the surface; or where it is held. */
 export function filmOf(ctx: RunContext, cloud: Cloud, fluid: Fluid): Film {
-  const { count, positions: p, normals: n, axes, sizes } = cloud, { knot, knots, link, held } = fluid
+  const { count, positions: p, normals: n, axes } = cloud, { knot, knots, held, anchor } = fluid
   const points = new Float32Array(knots * 3), normals = new Float32Array(knots * 3), on = new Uint8Array(knots)
-  const sum = new Float64Array(knots * 3), lean = new Float64Array(knots * 3), n0 = new Uint16Array(knots), open = new Uint8Array(knots)
-  for (let a = 0; a < count * 4; a++) if (link[a] < 0) { open[knot[a]] = 1; open[knot[(a & ~3) | ((a + 3) & 3)]] = 1 }
-  for (let a = 0; a < count * 4; a++) {
-    const k = knot[a] * 3, i = a >> 2, o = i * 3, c = a & 3
-    // Where squares meet all around a corner, it is in the middle of their spheres. Where they do not, each square
-    // says where its corner is.
-    let ca = 0, cb = 0
-    if (open[knot[a]]) { ca = (c === 0 || c === 3 ? 0.5 : -0.5) * sizes[i]; cb = (c < 2 ? 0.5 : -0.5) * sizes[i] }
+  const sum = new Float64Array(knots * 3), lean = new Float64Array(knots * 3), tied = new Uint16Array(knots)
+  const wide = new Float64Array(knots), near = { minDot: K.COMPATIBLE, reach: 0 }
+  for (let e = 0; e < count * 4; e++) {
+    const k = knot[e] * 3, o = (e >> 2) * 3, a = anchor[e * 3], b = anchor[e * 3 + 1], c = anchor[e * 3 + 2]
     const ux = axes[o], uy = axes[o + 1], uz = axes[o + 2], nx = n[o], ny = n[o + 1], nz = n[o + 2]
-    sum[k] += p[o] + ca * ux + cb * (ny * uz - nz * uy)
-    sum[k + 1] += p[o + 1] + ca * uy + cb * (nz * ux - nx * uz)
-    sum[k + 2] += p[o + 2] + ca * uz + cb * (nx * uy - ny * ux)
+    sum[k] += p[o] + a * ux + b * (ny * uz - nz * uy) + c * nx
+    sum[k + 1] += p[o + 1] + a * uy + b * (nz * ux - nx * uz) + c * ny
+    sum[k + 2] += p[o + 2] + a * uz + b * (nx * uy - ny * ux) + c * nz
     lean[k] += nx; lean[k + 1] += ny; lean[k + 2] += nz
-    n0[knot[a]]++
+    tied[knot[e]]++; wide[knot[e]] += cloud.sizes[e >> 2]
   }
   for (let k = 0; k < knots; k++) {
-    const o = k * 3, m = n0[k] || 1, l = Math.hypot(lean[o], lean[o + 1], lean[o + 2]) || 1
+    const o = k * 3, m = tied[k] || 1, l = Math.hypot(lean[o], lean[o + 1], lean[o + 2]) || 1
     let x = sum[o] / m, y = sum[o + 1] / m, z = sum[o + 2] / m, nx = lean[o] / l, ny = lean[o + 1] / l, nz = lean[o + 2] / l
     if (held[o] === held[o]) { x = held[o]; y = held[o + 1]; z = held[o + 2]; on[k] = 1 }
-    else if (ctx.field.closestFacing(x, y, z, nx, ny, nz, hit, FACING)) { x = hit.x; y = hit.y; z = hit.z; nx = hit.nx; ny = hit.ny; nz = hit.nz }
+    else {
+      // On the side that its spheres are on, if that is near; on a crease or a thin edge the nearest surface may face
+      // another way, and is still the right one.
+      near.reach = T.ASIDE * (wide[k] / m)
+      if (!ctx.field.closestFacing(x, y, z, nx, ny, nz, hit, near)) ctx.field.closest(x, y, z, hit)
+      x = hit.x; y = hit.y; z = hit.z; nx = hit.nx; ny = hit.ny; nz = hit.nz
+    }
     points[o] = x; points[o + 1] = y; points[o + 2] = z
     normals[o] = nx; normals[o + 1] = ny; normals[o + 2] = nz
   }
