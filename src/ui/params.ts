@@ -16,6 +16,7 @@ export interface ParamGroup { id: string; title: string; keys: ParamKey[] }
 const LISTED: ParamGroup[] = [
   { id: 'cloud', title: 'Cloud', keys: ['density'] },
   { id: 'gaps', title: 'Long Gaps', keys: ['fillGaps', 'gapLength'] },
+  { id: 'relax', title: 'Relax', keys: ['relaxPasses'] },
 ]
 
 /** Every field of Params with a control. One that is missing from the list above ends up under Other. */

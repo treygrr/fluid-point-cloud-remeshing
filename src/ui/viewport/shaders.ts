@@ -62,3 +62,14 @@ export const BOX_EDGES: ShaderChange = {
   diffuseColor.rgb *= mix(0.42, 1.0, smoothstep(0.045 - soft, 0.045 + soft, toEdge));`)
   },
 }
+
+/** Makes a round shape clear where it is looked at straight on and dense along its outline, as a soap bubble is: what
+ *  it holds is seen through its middle, and the bubble itself by its rim. */
+export const BUBBLE: ShaderChange = {
+  name: 'bubble',
+  apply(shader) {
+    shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+  float bubbleFacing = abs(dot(normalize(normal), normalize(vViewPosition)));
+  diffuseColor.a *= mix(1.0, 0.1, bubbleFacing * bubbleFacing);`)
+  },
+}

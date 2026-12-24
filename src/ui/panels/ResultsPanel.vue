@@ -7,7 +7,7 @@ import { modelLines, resultSections } from './results'
 const store = useAppStore()
 
 const sections = computed(() => [
-  ...resultSections(store.stats, store.resultStats, store.status === 'running'),
+  ...resultSections(store.stats, store.mesh !== null, store.status === 'running'),
   { title: 'Model', note: undefined, lines: modelLines(store.source, store.stats) },
 ])
 </script>

@@ -5,6 +5,7 @@ export const DEFAULT_PARAMS: Params = {
   density: 30,
   fillGaps: true,
   gapLength: 4,
+  relaxPasses: 4,
 }
 
 /** A full, independent Params: the defaults with `partial` laid over them. */
@@ -52,27 +53,31 @@ export type ParamMeta = { [K in keyof Params]: FieldMeta<Params[K]> }
 export const PARAM_META: ParamMeta = {
   density: {
     kind: 'number', label: 'Density', min: 0.1, max: 100, step: 0.1, log: true, integer: false, unit: '% vertices',
-    help: 'How many points the cloud has, as a share of the vertices of the model, the filled ones included. 100 gives '
-      + 'all of them.',
+    help: 'How many spheres the fluid has, as a share of the vertices of the model, the filled ones included. Every '
+      + 'sphere becomes about one vertex of the rebuilt mesh.',
   },
   fillGaps: {
     kind: 'toggle', label: 'Fill Long Gaps',
     help: 'Puts vertices along long edges and across long faces, at the spacing the rest of the model has. They count '
-      + 'as vertices of the model: the cloud starts on them too, and paint works there. Off: a long face has no points '
-      + 'of its own and becomes long quads from end to end; paint on it is shown but changes nothing.',
+      + 'as vertices of the model: spheres start on them too. Off: a long face has no spheres of its own.',
   },
   gapLength: {
     kind: 'number', label: 'Long From', min: 2, max: 50, step: 0.5, log: true, integer: false, unit: '× edge',
     help: 'How far apart two neighbouring vertices must be to count as a long gap, in typical edges of the model.',
   },
+  relaxPasses: {
+    kind: 'number', label: 'Relax Passes', min: 0, max: 100, step: 1, log: false, integer: true, unit: 'passes',
+    help: 'When the simulation is complete, the whole film is relaxed this many times: a pass is what the Relax brush '
+      + 'does, on every bubble at once. 0 leaves the film as the simulation left it.',
+  },
 }
 
 /** Stats with every figure at nothing: for a result that has none yet, for tests and for fakes. */
 export const ZERO_STATS: Stats = {
-  points: 0, distMax: 0, passes: 0, ms: 0, stopped: 'settled',
-  candidates: 0, filled: 0, typicalEdge: 0, held: 0, restMove: 0, travelMean: 0, travelMax: 0, onVertex: 0,
-  vertices: 0, added: 0, dropped: 0, quads: 0, regular: 0, sineMean: 0, weak: 0, folded: 0, splitParts: 0,
-  msFields: 0, msPlan: 0, msSettle: 0, msJoin: 0,
+  spheres: 0, loose: 0, rounds: 0, ms: 0, stopped: 'settled',
+  candidates: 0, filled: 0, typicalEdge: 0, holds: 0, restMove: 0, travelMean: 0, added: 0, dropped: 0, relaxed: 0, connected: 0,
+  msFields: 0, msFluid: 0,
+  bonded: 0, whole: 0, vertices: 0, quads: 0, regular: 0, sineMean: 0, weak: 0, folded: 0, distMax: 0, msRebuild: 0,
 }
 
 /** A Snapshot of `points` and `normals` with every other array empty or zero. */

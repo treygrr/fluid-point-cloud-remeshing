@@ -1,7 +1,7 @@
 <script setup lang="ts">
-// What is drawn in the viewport, each with a switch of its own: the original mesh, the fluid mesh, and what lies over
-// both. The heading of a mesh switches all of it, and keeps the switches below as they are. ViewMenu.vue drops it down
-// from the bar of the viewport.
+// What is drawn in the viewport, each with a switch of its own: the original mesh, the fluid on it, and the mesh that
+// is rebuilt from the fluid. The heading of a part switches all of it, and keeps the switches below as they are.
+// ViewMenu.vue drops it down from the bar of the viewport.
 import { useViewStore } from '../store'
 import type { ViewSettings } from '../store'
 
@@ -16,19 +16,19 @@ const GROUPS: Group[] = [
     { key: 'sourceEdges', label: 'Edges', help: 'The edges of its triangles, in blue. Alone they are a wireframe.' },
     { key: 'sourceSmooth', label: 'Smooth', help: 'Smooth shading. Hard edges stay hard.' },
   ] },
-  { title: 'Fluid Mesh', all: 'fluid', help: 'Shows or hides all of the cloud and the mesh that it becomes.', switches: [
+  { title: 'Fluid', all: 'fluid', help: 'Shows or hides all of the fluid.', switches: [
+    { key: 'spheres', label: 'Spheres', help: 'The spheres: orange while loose on their vertex, blue once they are in the film.' },
+    { key: 'squares', label: 'Squares', help: 'The square that each sphere holds, flat on the surface.' },
+    { key: 'anchors', label: 'Anchors', help: 'The four anchors of each sphere: the corners of its square.' },
+    { key: 'links', label: 'Connections',
+      help: 'A bar between every two spheres whose squares share a side. A sphere with a side that nothing is connected to is pink.' },
+    { key: 'fluidOnMesh', label: 'On Rebuilt Mesh',
+      help: 'Keeps the fluid on the rebuilt mesh. Off: it shows until the mesh is rebuilt, and then makes way for it.' },
+  ] },
+  { title: 'Rebuilt Mesh', all: 'rebuilt', help: 'Shows or hides all of the mesh that was rebuilt from the fluid.', switches: [
     { key: 'quads', label: 'Faces', help: 'The faces of the quads.' },
     { key: 'edges', label: 'Edges', help: 'The edges of the quads. Alone they are a wireframe.' },
     { key: 'smooth', label: 'Smooth', help: 'Smooth shading. Hard edges stay hard.' },
-    { key: 'kept', label: 'Last Result', help: 'The mesh before, dimmed, while a new run is on its way.' },
-    { key: 'cloud', label: 'Cubes', help: 'The cubes of the cloud. Point Edit always shows them.' },
-    { key: 'cubesWhenDone', label: 'Cubes When Done', needs: 'cloud',
-      help: 'Keeps the cubes on the finished mesh. Off: they show while the cloud settles, and then make way for the mesh.' },
-  ] },
-  { title: 'Over Both', switches: [
-    { key: 'paint', label: 'Paint', help: 'What is painted with the selected brush, in its colour.' },
-    { key: 'seams', label: 'Seams and Flow', help: 'The lines that are drawn with Seam, Loop Seam and Flow.' },
-    { key: 'mirror', label: 'Mirror Planes', help: 'The planes of the symmetry, while a brush, Point Edit or a seam tool is in use.' },
   ] },
 ]
 const idle = (group: Group, item: Switch): boolean =>

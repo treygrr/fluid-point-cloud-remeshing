@@ -288,9 +288,7 @@ function* augment(
     const c = t * 3
     if (tv[c] >= 0 && (op[c] < 0 || op[c + 1] < 0 || op[c + 2] < 0)) border[t] = 1
   }
-  // An edge of a seam is crossed only when nothing else is left: not even a point more at a border.
-  const { locked } = work, drawn = locked.includes(2)
-  let touchedCount = 0, heapCount = 0, notedCount = 0, stamp = 0, partners = false, across = !drawn
+  let touchedCount = 0, heapCount = 0, notedCount = 0, stamp = 0, partners = false
   /** The loss of the node that pop() gave last. */
   let reached = 0
 
@@ -334,7 +332,7 @@ function* augment(
     const m = mate[t]
     if (t >= T || m >= T) return K.BORDER_WEIGHT
     // A pair of the run before is given up only for what no other path gives (2.13).
-    return weight[cornerTo(op, t, m)] + (firm !== null && firm[t] ? K.LOCAL_FIRM : 0)
+    return weight[cornerTo(op, t, m)] + (firm !== null && firm[t] ? K.SQUARE_FIRM : 0)
   }
   /** The base of the blossom that an edge between the even nodes a and b closes: where their ways to the root meet.
    *  The two ways are gone up in turn, a step each, so that the cost is the length of the ring and not that of the
@@ -404,7 +402,7 @@ function* augment(
       if (v >= T) continue
       for (let c = v * 3; c < v * 3 + 3; c++) {
         const o = op[c]
-        if (o < 0 || (!across && locked[c] === 2)) continue
+        if (o < 0) continue
         const to = (o / 3) | 0
         if (look(root, v, to, weight[c], cost)) return to
       }
@@ -414,9 +412,8 @@ function* augment(
   }
 
   let looked = 0
-  for (let phase = 0; phase < (drawn ? 3 : 2); phase++) {
+  for (let phase = 0; phase < 2; phase++) {
     partners = phase >= 1
-    across = !drawn || phase === 2
     if (partners) spent.fill(0)
     for (let root = 0; root < T; root++) {
       if (tv[root * 3] < 0 || mate[root] >= 0) continue

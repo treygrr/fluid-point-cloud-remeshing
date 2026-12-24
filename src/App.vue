@@ -1,9 +1,6 @@
 <script setup lang="ts">
 // The shell: where the bar, the panels and the viewport sit, and dropping a file anywhere.
 import { onBeforeUnmount, onMounted, ref } from 'vue'
-import BrushPanel from './ui/panels/BrushPanel.vue'
-import PointPanel from './ui/panels/PointPanel.vue'
-import SeamPanel from './ui/panels/SeamPanel.vue'
 import SettingsPanel from './ui/panels/SettingsPanel.vue'
 import SidePanel from './ui/panels/SidePanel.vue'
 import { useAppStore } from './ui/store'
@@ -53,7 +50,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="app">
     <TopBar class="top" />
-    <aside class="left"><BrushPanel /><SeamPanel /><PointPanel /><SettingsPanel /></aside>
+    <aside class="left"><SettingsPanel /></aside>
     <ViewportPane ref="pane" />
     <SidePanel />
     <div v-if="dropping" class="drop" data-role="drop"><b>Drop to load the model</b></div>

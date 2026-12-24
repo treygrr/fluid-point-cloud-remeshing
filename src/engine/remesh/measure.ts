@@ -1,35 +1,16 @@
-// The measured figures of a result: Stats without what only the pipeline knows (passes, times, why the run ended).
-// Everything here is read from the cloud or the snapshot and from the model. Nothing is taken from the step that made
-// them, so that a figure says what the result is and not what a step meant it to be.
+// The measured figures of a mesh. Everything here is read from the snapshot and from the model. Nothing is taken from
+// the step that made the mesh, so that a figure says what the result is and not what a step meant it to be.
 import type { Snapshot } from '../types'
-import { KIND, type Measure, type MeasureCloud, type MeasureQuads } from './contract'
+import { type MeasureQuads } from './contract'
 
 /** A quad counts as weak when the least sine of its corners is under this. */
 const WEAK_SINE = 0.5
 
-export const measure: Measure = (ctx, cloud) => {
-  return { points: cloud.count, distMax: furthestOff(ctx.source, cloud.positions, cloud.count) / ctx.percentOfD }
-}
-
-export const measureCloud: MeasureCloud = (_ctx, cloud) => {
-  const { count, positions: p, starts: s, sizes, kinds } = cloud
-  let held = 0, sum = 0, furthest = 0, still = 0
-  for (let i = 0; i < count; i++) {
-    const o = i * 3
-    if (kinds[i] === KIND.HELD) held++
-    if (p[o] === s[o] && p[o + 1] === s[o + 1] && p[o + 2] === s[o + 2]) { still++; continue }
-    const travel = Math.hypot(p[o] - s[o], p[o + 1] - s[o + 1], p[o + 2] - s[o + 2]) / sizes[i]
-    sum += travel
-    if (travel > furthest) furthest = travel
-  }
-  return { held, travelMean: count ? sum / count : 0, travelMax: furthest, onVertex: count ? still / count : 0 }
-}
-
-export const measureQuads: MeasureQuads = (ctx, mesh, cubes) => {
+export const measureQuads: MeasureQuads = (ctx, mesh) => {
   const rows = mesh.points.length / 3, quads = mesh.quads.length >> 2
   const shape = quadShapes(mesh, quads)
   return {
-    vertices: rows, added: rows - cubes, quads,
+    vertices: rows, quads,
     distMax: furthestOff(ctx.source, mesh.points, rows) / ctx.percentOfD,
     regular: regularShare(mesh.quads, quads, rows),
     sineMean: shape.sineMean, weak: shape.weak, folded: shape.folded,

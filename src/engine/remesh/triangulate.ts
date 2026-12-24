@@ -14,13 +14,9 @@
 import { SurfaceHit } from '../source'
 import { K, KIND, type Cloud, type RunContext, type Triangulate, type WorkMesh } from './contract'
 import { PointGrid } from './grid'
-import { seamPairs } from './seams'
 import { buildWorkMesh, next, prev } from './table'
 
 const STAGE = 'Joining into Quads'
-/** At most this many points are added on the seams to make the sides of them even. */
-const EVEN_MOST = 128
-
 /** A source whose least weight in its piece is no more than this lies on an edge of the piece, or beyond it: that
  *  edge is cut at it, not the piece. Cutting the piece would leave a triangle without area along the edge. */
 const ON_EDGE = 1e-4
@@ -46,20 +42,16 @@ export const triangulate: Triangulate = function* (ctx, cloud) {
     pos[v] = p[o]; pos[v + 1] = p[o + 1]; pos[v + 2] = p[o + 2]
   }
   yield STAGE
-  const drawn = seamEdges(seamPairs(ctx, cloud), vertexOf), follow = drawn.length > 0 ? withPairs(work, chains, drawn) : chains
   const normals = normalsOf(ctx, cloud, work)
-  if (drawn.length > 0) bridge(work, follow, normals, drawn)
-  flipEdges(work, follow, normals, standingEdges(ctx, work))
-  lockEdges(work, follow)
-  if (drawn.length > 0) lockSeams(ctx, work, drawn)
+  flipEdges(work, chains, normals, standingEdges(ctx, work))
+  lockEdges(work, chains)
   return work.mesh
 }
 
 /** G as a corner table, with room for a vertex and two triangles per row of the cloud. */
 function tableOf(ctx: RunContext, cloud: Cloud): WorkMesh {
   const { positions, indices } = ctx.candidates.mesh
-  const more = ctx.seams?.seams.length ? EVEN_MOST : 0
-  return buildWorkMesh(positions, indices, 2 * (cloud.rows + more) + 8, cloud.rows + more)
+  return buildWorkMesh(positions, indices, 2 * cloud.rows + 8, cloud.rows)
 }
 
 /** The same mesh with room for one vertex more per part of it: sets of triangles joined across edges. */
@@ -628,157 +620,6 @@ function chainsOf(ctx: RunContext, cloud: Cloud, work: Work, vertexOf: Int32Arra
     list[fill[slot[pairs[k + 1]]]++] = pairs[k]
   }
   return { slot, start, list }
-}
-
-/** The rows that follow each other on the seams, as pairs of vertices. */
-function seamEdges(pairs: readonly number[], vertexOf: Int32Array): number[] {
-  const out: number[] = []
-  for (let k = 0; k < pairs.length; k += 2) {
-    const a = vertexOf[pairs[k]], b = vertexOf[pairs[k + 1]]
-    if (a >= 0 && b >= 0 && a !== b) out.push(a, b)
-  }
-  return out
-}
-
-/** The chains with the vertices that follow each other on the seams added: `drawn` holds two per pair. */
-function withPairs(work: Work, chains: Chains | null, drawn: readonly number[]): Chains {
-  const lists = new Map<number, Set<number>>()
-  const put = (a: number, b: number): void => {
-    const list = lists.get(a)
-    if (list) list.add(b); else lists.set(a, new Set([b]))
-  }
-  if (chains) {
-    for (let v = 0; v < chains.slot.length; v++) {
-      const s = chains.slot[v]
-      if (s >= 0) for (let k = chains.start[s]; k < chains.start[s + 1]; k++) put(v, chains.list[k])
-    }
-  }
-  for (let k = 0; k < drawn.length; k += 2) { put(drawn[k], drawn[k + 1]); put(drawn[k + 1], drawn[k]) }
-  const slot = new Int32Array(work.mesh.vertices).fill(-1), start = new Int32Array(lists.size + 1), list: number[] = []
-  let s = 0
-  for (const [v, others] of lists) { slot[v] = s; list.push(...others); start[++s] = list.length }
-  return { slot, start, list: Int32Array.from(list) }
-}
-
-/** Two rows that follow each other on a seam have an edge between them: where there is none, the edges that lie
- *  across the way from the one to the other are flipped, nearest first, as long as no triangle is turned over. */
-function bridge(work: Work, chains: Chains | null, N: Float64Array, drawn: readonly number[]): void {
-  const { tv, op, pos } = work
-  const faces = (a: number, b: number, c: number): number => {
-    const p = a * 3, q = b * 3, r = c * 3
-    const ux = pos[q] - pos[p], uy = pos[q + 1] - pos[p + 1], uz = pos[q + 2] - pos[p + 2]
-    const vx = pos[r] - pos[p], vy = pos[r + 1] - pos[p + 1], vz = pos[r + 2] - pos[p + 2]
-    return (uy * vz - uz * vy) * (N[p] + N[q] + N[r]) + (uz * vx - ux * vz) * (N[p + 1] + N[q + 1] + N[r + 1])
-      + (ux * vy - uy * vx) * (N[p + 2] + N[q + 2] + N[r + 2])
-  }
-  for (let k = 0; k < drawn.length; k += 2) {
-    const a = drawn[k], b = drawn[k + 1]
-    for (let turns = 0; turns < 8 && work.facing(a, b) < 0 && work.facing(b, a) < 0; turns++) {
-      // The triangle at a that the way to b goes through, and across its far edge the next one.
-      const n = work.fan(work.vc[a]), corners = Array.from(work.rings[0].subarray(0, n))
-      let flipped = false
-      for (const c of corners) {
-        const o = op[c]
-        if (o < 0) continue
-        const B = tv[next(c)], C = tv[prev(c)], D = tv[o]
-        if (!(faces(a, B, b) > 0 && faces(a, b, C) > 0) && D !== b) continue
-        if (follows(chains, B, C) || work.degree(B) <= 3 || work.degree(C) <= 3 || work.facing(a, D) >= 0) continue
-        if (!(faces(a, B, D) > 0 && faces(D, C, a) > 0)) continue
-        work.flip(c)
-        flipped = true
-        break
-      }
-      if (!flipped) break
-    }
-  }
-}
-
-/** Locks the edges of the seams for good (`locked` 2): no quad may lie across one. Then the triangles on either side of
- *  a seam are paired among themselves, which takes an even number of them. Where two sides have an odd one each, an
- *  edge of the seam between them gets a point in its middle: that is one triangle more on both. */
-function lockSeams(ctx: RunContext, work: Work, drawn: number[]): void {
-  const { op, tv, pos, mesh } = work, { locked } = mesh, part = new Int32Array(tv.length / 3)
-  const lock = (): void => {
-    for (let k = 0; k < drawn.length; k += 2) {
-      const c = work.facing(drawn[k], drawn[k + 1])
-      if (c < 0) continue
-      locked[c] = 2
-      if (op[c] >= 0) locked[op[c]] = 2
-    }
-  }
-  lock()
-  // The parts that the seams leave, whether each is odd, and which edges of the seams lie between which.
-  part.fill(-1)
-  const odd: number[] = [], stack: number[] = []
-  for (let first = 0; first < mesh.triangles; first++) {
-    if (tv[first * 3] < 0 || part[first] >= 0) continue
-    const id = odd.length
-    let count = 0
-    part[first] = id
-    stack.push(first)
-    for (let t = stack.pop(); t !== undefined; t = stack.pop()) {
-      count++
-      for (let c = t * 3; c < t * 3 + 3; c++) {
-        const o = op[c], other = (o / 3) | 0
-        if (o < 0 || locked[c] === 2 || part[other] >= 0) continue
-        part[other] = id
-        stack.push(other)
-      }
-    }
-    odd.push(count % 2)
-  }
-  if (!odd.includes(1)) return
-  const doors = new Map<number, Map<number, number>>()         // from part to part: the longest edge between them, as a pair
-  const long = (k: number): number =>
-    Math.hypot(...[0, 1, 2].map(c => pos[drawn[k] * 3 + c] - pos[drawn[k + 1] * 3 + c]))
-  for (let k = 0; k < drawn.length; k += 2) {
-    const c = work.facing(drawn[k], drawn[k + 1])
-    if (c < 0 || op[c] < 0) continue
-    const a = part[(c / 3) | 0], b = part[(op[c] / 3) | 0]
-    if (a === b) continue
-    for (const [from, to] of [[a, b], [b, a]]) {
-      const list = doors.get(from) ?? doors.set(from, new Map()).get(from)!
-      const known = list.get(to)
-      if (known === undefined || long(k) > long(known)) list.set(to, k)
-    }
-  }
-  let added = 0
-  const hit = new SurfaceHit()
-  for (let start = 0; start < odd.length; start++) {
-    if (!odd[start]) continue
-    // The nearest other odd part, over as few seams as there are between.
-    const from = new Map<number, number>([[start, -1]]), queue = [start]
-    let end = -1
-    for (let q = 0; q < queue.length && end < 0; q++) {
-      for (const to of doors.get(queue[q])?.keys() ?? []) {
-        if (from.has(to)) continue
-        from.set(to, queue[q])
-        if (odd[to]) { end = to; break }
-        queue.push(to)
-      }
-    }
-    if (end < 0) continue
-    odd[start] = odd[end] = 0
-    for (let at = end; from.get(at)! >= 0; at = from.get(at)!) {
-      const before = from.get(at)!, k = doors.get(before)!.get(at)!, a = drawn[k], b = drawn[k + 1], c = work.facing(a, b)
-      if (c < 0 || added >= EVEN_MOST) continue
-      const [x, y, z] = [0, 1, 2].map(i => (pos[a * 3 + i] + pos[b * 3 + i]) / 2)
-      ctx.field.closest(x, y, z, hit)
-      // The two triangles are cut in two, and the corners of the new ones start unlocked.
-      const o = op[c], corners = [next(c), prev(c), ...(o < 0 ? [] : [next(o), prev(o)])], were = corners.map(i => [tv[next(i)], tv[prev(i)], locked[i]])
-      const m = work.splitEdge(c, hit.x, hit.y, hit.z)
-      added++
-      for (const i of [c, next(c), prev(c), ...(o < 0 ? [] : [o, next(o), prev(o)])]) locked[i] = 0
-      for (const [p, q, was] of were) {
-        const again = was ? work.facing(p, q) : -1
-        if (again >= 0) { locked[again] = was; if (op[again] >= 0) locked[op[again]] = was }
-      }
-      // The half that is nearer to a takes the place of the edge in the list, the other goes to its end.
-      drawn[k + 1] = m
-      drawn.push(m, b)
-      lock()
-    }
-  }
 }
 
 function follows(chains: Chains | null, a: number, b: number): boolean {

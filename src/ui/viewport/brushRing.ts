@@ -1,80 +1,75 @@
-// The ring of the brush: the line on the surface that is one radius away from the place under the pointer. A brush
-// is a ball, so over a sharp edge the ring goes round the edge onto the next face, as the paint does.
+// The ring that shows where the brush is and how large: it lies on the fluid under the pointer.
+import { BufferAttribute, BufferGeometry, DoubleSide, Group, Mesh, MeshBasicMaterial, Quaternion, Vector3 } from 'three'
 import type { Vec3 } from '../../engine/types'
 
-/** Writes the place of the surface nearest to `from` into `to`; false when none is near enough to count. */
-export type Closest = (from: Vec3, to: Vec3) => boolean
+const SEGMENTS = 96
+const Z = new Vector3(0, 0, 1)
+const COLOURS = { move: 0xffffff, relax: 0x7fe0a0, edge: 0x10141a }
 
-/** A ring point that is at least this part of the radius away from the middle is where it belongs. */
-const NEAR_ENOUGH = 0.97
-/** How far a point is turned out of the plane to get round an edge: in steps up to a quarter turn. */
-const BENDS = [0.2, 0.4, 0.6, 0.8, 1].map(part => (part * Math.PI) / 2)
-
-/** `count` + 1 points, xyz each, around `point` at `radius` in the plane that `normal` stands on. The last point is
- *  the first again, so that they are a closed line. */
-export function ringPoints(point: Vec3, normal: Vec3, radius: number, count = 64): Float32Array {
-  const [nx, ny, nz] = unit(normal), [ux, uy, uz] = tangentOf([nx, ny, nz])
-  const vx = ny * uz - nz * uy, vy = nz * ux - nx * uz, vz = nx * uy - ny * ux
-  const ring = new Float32Array((count + 1) * 3)
-  for (let i = 0; i <= count; i++) {
-    const angle = ((i % count) / count) * Math.PI * 2, c = Math.cos(angle) * radius, s = Math.sin(angle) * radius
-    ring[i * 3] = point[0] + c * ux + s * vx
-    ring[i * 3 + 1] = point[1] + c * uy + s * vy
-    ring[i * 3 + 2] = point[2] + c * uz + s * vz
+/** A flat band between two circles around the origin, in the plane of x and y: the inner circle is set later. */
+function band(): BufferGeometry {
+  const geometry = new BufferGeometry(), index: number[] = []
+  geometry.setAttribute('position', new BufferAttribute(new Float32Array((SEGMENTS + 1) * 6), 3))
+  for (let i = 0; i < SEGMENTS; i++) {
+    const a = i * 2
+    index.push(a, a + 1, a + 2, a + 1, a + 3, a + 2)
   }
-  return ring
+  geometry.setIndex(index)
+  return geometry
 }
 
-/** The ring of ringPoints laid on the surface: every point goes to the place of the surface nearest to it. Where
- *  that is nearer to the middle than the radius, because the surface turns away there, the point is turned out of
- *  the plane, down and then up, until the surface under it is one radius from the middle. A point with no surface
- *  near it stays in the plane. */
-export function ringOnSurface(point: Vec3, normal: Vec3, radius: number, closest: Closest, count = 64): Float32Array {
-  const ring = ringPoints(point, normal, radius, count), n = unit(normal)
-  const from: Vec3 = [0, 0, 0], found: Vec3 = [0, 0, 0], best: Vec3 = [0, 0, 0]
-  const away = (p: Vec3): number => Math.hypot(p[0] - point[0], p[1] - point[1], p[2] - point[2])
-  /** Looks under `from`; keeps what it finds if that is nearer to one radius away than the best so far. */
-  const tryFrom = (): void => {
-    if (closest(from, found) && Math.abs(away(found) - radius) < Math.abs(away(best) - radius)) {
-      best[0] = found[0]; best[1] = found[1]; best[2] = found[2]
-    }
+/** Makes the band run from `inner` to `outer`. */
+function shape(geometry: BufferGeometry, inner: number, outer: number): void {
+  const at = geometry.getAttribute('position') as BufferAttribute
+  for (let i = 0; i <= SEGMENTS; i++) {
+    const a = (i / SEGMENTS) * Math.PI * 2, c = Math.cos(a), s = Math.sin(a)
+    at.setXYZ(i * 2, inner * c, inner * s, 0)
+    at.setXYZ(i * 2 + 1, outer * c, outer * s, 0)
   }
-  for (let i = 0; i < count; i++) {
-    const o = i * 3, ux = (ring[o] - point[0]) / radius, uy = (ring[o + 1] - point[1]) / radius
-    const uz = (ring[o + 2] - point[2]) / radius
-    from[0] = ring[o]; from[1] = ring[o + 1]; from[2] = ring[o + 2]
-    if (!closest(from, best)) continue
-    for (const side of [-1, 1]) {
-      for (const bend of BENDS) {
-        if (away(best) >= radius * NEAR_ENOUGH) break
-        const c = Math.cos(bend) * radius, s = Math.sin(bend) * radius * side
-        from[0] = point[0] + c * ux + s * n[0]; from[1] = point[1] + c * uy + s * n[1]; from[2] = point[2] + c * uz + s * n[2]
-        tryFrom()
-      }
-    }
-    // From the same direction, one radius out: twice brings a point that was turned too little or too far home.
-    for (let again = 0; again < 2 && Math.abs(away(best) - radius) > radius * 0.005; again++) {
-      const length = away(best)
-      if (length === 0) break
-      for (let k = 0; k < 3; k++) from[k] = point[k] + ((best[k] - point[k]) / length) * radius
-      tryFrom()
-    }
-    ring[o] = best[0]; ring[o + 1] = best[1]; ring[o + 2] = best[2]
-  }
-  ring.copyWithin(count * 3, 0, 3)                 // closed: the last point is the first
-  return ring
+  at.needsUpdate = true
 }
 
-function unit(v: Vec3): Vec3 {
-  const length = Math.hypot(v[0], v[1], v[2]) || 1
-  return [v[0] / length, v[1] / length, v[2] / length]
-}
+export class BrushRing {
+  readonly object = new Group()
+  // A light band on a dark one a little wider: seen on the bubbles and on the background alike.
+  private readonly line: Mesh<BufferGeometry, MeshBasicMaterial>
+  private readonly edge: Mesh<BufferGeometry, MeshBasicMaterial>
+  private readonly turn = new Quaternion()
+  private readonly normal = new Vector3()
 
-/** A unit direction at a right angle to the unit vector `n`: from the world axis that `n` leans on least. */
-function tangentOf(n: Vec3): Vec3 {
-  const least = Math.abs(n[0]) <= Math.abs(n[1]) && Math.abs(n[0]) <= Math.abs(n[2]) ? 0 : Math.abs(n[1]) <= Math.abs(n[2]) ? 1 : 2
-  const t: Vec3 = [0, 0, 0]
-  t[least] = 1
-  const along = n[least]
-  return unit([t[0] - along * n[0], t[1] - along * n[1], t[2] - along * n[2]])
+  constructor() {
+    // Seen through everything: the ring is a pointer, not a part of the scene.
+    const material = (color: number, opacity: number): MeshBasicMaterial =>
+      new MeshBasicMaterial({ color, opacity, transparent: true, depthTest: false, depthWrite: false, side: DoubleSide })
+    this.edge = new Mesh(band(), material(COLOURS.edge, 0.55))
+    this.line = new Mesh(band(), material(COLOURS.move, 0.95))
+    this.edge.renderOrder = 10
+    this.line.renderOrder = 11
+    this.edge.frustumCulled = this.line.frustumCulled = false
+    this.object.add(this.edge, this.line)
+    this.object.visible = false
+  }
+
+  /** `width` is how wide the line is, in the units of the radius. `relaxing` gives it the colour of Relax. */
+  set(point: Vec3, normal: Vec3, radius: number, width: number, relaxing: boolean): void {
+    this.object.position.set(point[0], point[1], point[2])
+    this.object.quaternion.copy(this.turn.setFromUnitVectors(Z, this.normal.set(normal[0], normal[1], normal[2]).normalize()))
+    this.object.scale.setScalar(radius)
+    const w = radius > 0 ? Math.min(0.5, width / radius) : 0
+    shape(this.line.geometry, 1 - w, 1)
+    shape(this.edge.geometry, 1 - 1.75 * w, 1 + 0.75 * w)
+    this.line.material.color.set(relaxing ? COLOURS.relax : COLOURS.move)
+    this.object.visible = radius > 0
+  }
+
+  hide(): void {
+    this.object.visible = false
+  }
+
+  dispose(): void {
+    for (const part of [this.line, this.edge]) {
+      part.geometry.dispose()
+      part.material.dispose()
+    }
+  }
 }

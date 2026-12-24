@@ -7,13 +7,13 @@ import ViewPanel from './ViewPanel.vue'
 const open = ref(false)
 const menu = ref<HTMLElement | null>(null)
 
-/** A press on the model only closes the menu: it does not paint or select there. */
+/** A press on the model only closes the menu: it does not turn the view. */
 function onPress(event: PointerEvent): void {
   if (!open.value || !(event.target instanceof Node) || menu.value?.contains(event.target)) return
   open.value = false
   if (event.target instanceof HTMLCanvasElement) event.stopPropagation()
 }
-/** Escape closes the menu, and the tool in the hand stays there. */
+/** Escape closes the menu. */
 function onKey(event: KeyboardEvent): void {
   if (!open.value || event.key !== 'Escape') return
   open.value = false
@@ -33,7 +33,7 @@ onBeforeUnmount(() => {
   <div ref="menu" class="menu">
     <button
       class="btn small" :class="{ open }" :aria-expanded="open" aria-haspopup="true" data-action="show-menu"
-      title="What is drawn: the original mesh, the fluid mesh, and what lies over both" @click="open = !open"
+      title="What is drawn: the original mesh, the fluid, and the rebuilt mesh" @click="open = !open"
     >
       <svg class="eye" viewBox="0 0 24 24" aria-hidden="true">
         <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z" />

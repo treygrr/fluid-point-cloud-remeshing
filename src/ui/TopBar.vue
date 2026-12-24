@@ -3,7 +3,6 @@ import { ref } from 'vue'
 import { SAMPLE_NAMES } from '../engine/testmeshes'
 import { MODEL_EXTENSIONS } from './io/loadFile'
 import { useAppStore } from './store'
-import { activateTool, activeTool, visibleTools } from './tools/registry'
 
 const store = useAppStore()
 const picker = ref<HTMLInputElement | null>(null)
@@ -31,8 +30,8 @@ async function exportObj(): Promise<void> {
     const text = await store.exportObj()
     const link = document.createElement('a')
     link.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' }))
-    // The file holds the quads when the result has them, else the points of the cloud.
-    const what = (store.snapshot?.quads.length ?? 0) > 0 ? 'quads' : 'cloud'
+    // The file holds the rebuilt mesh when there is one, else the spheres as points.
+    const what = store.mesh ? 'quads' : 'spheres'
     link.download = `${(store.source?.name ?? 'model').replace(/\.[^.]+$/, '')}_${what}.obj`
     link.click()
     setTimeout(() => URL.revokeObjectURL(link.href), 10_000)
@@ -54,26 +53,23 @@ async function exportObj(): Promise<void> {
     </select>
 
     <span class="gap" />
-    <span class="segmented" role="toolbar" aria-label="Tools">
-      <button
-        v-for="tool in visibleTools" :key="tool.id" class="btn" :class="{ on: activeTool.id === tool.id }"
-        :title="tool.shortcut ? `${tool.label} (${tool.shortcut.toUpperCase()})` : tool.label" :data-tool="tool.id"
-        @click="activateTool(tool.id)"
-      ><svg viewBox="0 0 24 24" aria-hidden="true"><path :d="tool.icon" /></svg><span class="name">{{ tool.label }}</span></button>
-    </span>
-
-    <span class="gap" />
-    <label class="check" title="Run again after every change of a setting or a stroke.">
+    <label class="check" title="Simulate again after every change of a setting, and when a model is loaded.">
       <input v-model="store.autoRun" type="checkbox" data-role="auto-run">Auto Run
     </label>
     <button
-      class="btn primary run" data-action="run" :disabled="!store.source || store.status === 'loading'"
+      class="btn primary run" data-action="run" :disabled="!store.source || store.status === 'loading' || store.status === 'rebuilding'"
+      title="Simulates the fluid: the spheres start on vertices of the model, and surface tension draws them into a film of squares that meet at their anchors."
       @click="store.runQuietly()"
-    >Run</button>
+    >Simulate</button>
     <button class="btn" data-action="cancel" :disabled="store.status !== 'running'" @click="store.cancel()">Cancel</button>
     <button
-      class="btn" data-action="export" :disabled="!store.snapshot || store.status === 'running'"
-      title="The quads of the result; the points of the cloud when a run was cancelled." @click="exportObj"
+      class="btn primary" data-action="rebuild" :disabled="!store.settled || store.status !== 'done'"
+      title="Rebuilds the model from the fluid at rest: a mesh of quads only. Anchors that came together become one vertex, and every square becomes a face."
+      @click="store.rebuildQuietly()"
+    >Rebuild Mesh</button>
+    <button
+      class="btn" data-action="export" :disabled="!store.fluid || store.status === 'running' || store.status === 'rebuilding'"
+      title="The rebuilt mesh; before it is rebuilt, the spheres as points." @click="exportObj"
     >Export OBJ</button>
   </header>
 </template>
@@ -84,6 +80,4 @@ async function exportObj(): Promise<void> {
 .samples { height: 26px; width: 92px; background: var(--panel-raised); border-radius: 4px; cursor: pointer; }
 .gap { flex: 1; }
 .run { min-width: 52px; }
-/* On a narrow window only the tool in the hand has its name; the others say it when the pointer rests on them. */
-@media (max-width: 1430px) { .segmented .btn:not(.on) .name { display: none; } }
 </style>
