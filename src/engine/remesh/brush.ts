@@ -60,14 +60,6 @@ export function relax(
   settle(ctx, cloud, fluid, awake, B.RELAX_ROUNDS, T.STEP * strength)
 }
 
-/** One pass of Relax over the whole film: what the Relax brush does at its whole strength, on every sphere at once.
- *  Returns the furthest that a sphere moved, in sides of its square. */
-export function relaxPass(ctx: RunContext, cloud: Cloud, fluid: Fluid): number {
-  let furthest = 0
-  for (let round = 0; round < B.RELAX_ROUNDS; round++) furthest = Math.max(furthest, tension(ctx, cloud, fluid))
-  return furthest
-}
-
 /** The film around a Move stroke follows it: surface tension on the spheres near the brush that the stroke does not
  *  hold firmly. Those it holds firmly stay where the brush put them, and the others set against them. */
 export function follow(

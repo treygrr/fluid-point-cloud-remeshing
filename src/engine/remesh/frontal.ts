@@ -56,26 +56,25 @@ export class Frontal {
     const parts: number[] = []
     let own = set
     if (set.length > LEAF) {
-      let k = 0, widest = -1
+      // Across each of the three axes, in the middle; the cut with the fewest vertices on it is taken.
+      let fewest = Infinity, a: number[] = [], b: number[] = []
       for (let axis = 0; axis < 3; axis++) {
-        let lo = Infinity, hi = -Infinity
-        for (const v of set) { const x = pos[v * 3 + axis]; if (x < lo) lo = x; if (x > hi) hi = x }
-        if (hi - lo > widest) { widest = hi - lo; k = axis }
+        const middle = Float64Array.from(set, v => pos[v * 3 + axis]).sort()[set.length >> 1]
+        for (const v of set) side[v] = pos[v * 3 + axis] < middle ? 1 : 2
+        const low: number[] = [], high: number[] = [], on: number[] = []
+        for (const v of set) {
+          if (side[v] === 2) { high.push(v); continue }
+          let meets = false
+          for (let e = this.start[v]; e < this.start[v + 1] && !meets; e++) meets = side[this.to[e]] === 2
+          if (meets) on.push(v); else low.push(v)
+        }
+        for (const v of set) side[v] = -1
+        if (high.length === set.length || Math.min(low.length + on.length, high.length) < set.length / 5) continue
+        if (on.length < fewest) { fewest = on.length; a = low; b = high; own = Int32Array.from(on) }
       }
-      const sorted = Float64Array.from(set, v => pos[v * 3 + k]).sort(), middle = sorted[sorted.length >> 1]
-      for (const v of set) side[v] = pos[v * 3 + k] < middle ? 1 : 2
-      const a: number[] = [], b: number[] = [], on: number[] = []
-      for (const v of set) {
-        if (side[v] === 2) { b.push(v); continue }
-        let meets = false
-        for (let e = this.start[v]; e < this.start[v + 1] && !meets; e++) meets = side[this.to[e]] === 2
-        if (meets) on.push(v); else a.push(v)
-      }
-      for (const v of set) side[v] = -1
-      if (b.length < set.length && a.length + on.length > 0) {
+      if (fewest < Infinity) {
         if (a.length > 0) parts.push(this.cut(Int32Array.from(a), pos, side))
         if (b.length > 0) parts.push(this.cut(Int32Array.from(b), pos, side))
-        own = Int32Array.from(on)
       }
     }
     this.pieces.push({ own, rest: new Int32Array(0), late: new Int32Array(0), parts, size: 0, panel: null })
@@ -231,19 +230,38 @@ function eliminate(F: Float64Array, m: number, k: number): void {
         F[o + j] = s / d
       }
     }
+    // What is left, less what these columns take from it: two rows by three columns at a time, so that every number is
+    // read once for several products.
     const n = end - from
-    for (let i = end; i < m; i++) {
-      const a = i * m + from
-      for (let j = end; j <= i; j++) {
-        const b = j * m + from
-        let s0 = 0, s1 = 0, s2 = 0, s3 = 0, q = 0
-        for (; q + 3 < n; q += 4) {
-          s0 += F[a + q] * F[b + q]; s1 += F[a + q + 1] * F[b + q + 1]
-          s2 += F[a + q + 2] * F[b + q + 2]; s3 += F[a + q + 3] * F[b + q + 3]
+    let i = end
+    for (; i + 1 < m; i += 2) {
+      const a = i * m + from, b = a + m
+      let j = end
+      for (; j + 2 <= i; j += 3) {
+        const c = j * m + from, d = c + m, e = d + m
+        let s0 = 0, s1 = 0, s2 = 0, t0 = 0, t1 = 0, t2 = 0
+        for (let q = 0; q < n; q++) {
+          const x = F[a + q], y = F[b + q], u = F[c + q], v = F[d + q], w = F[e + q]
+          s0 += x * u; s1 += x * v; s2 += x * w
+          t0 += y * u; t1 += y * v; t2 += y * w
         }
-        for (; q < n; q++) s0 += F[a + q] * F[b + q]
-        F[i * m + j] -= s0 + s1 + s2 + s3
+        const o = i * m + j, r = o + m
+        F[o] -= s0; F[o + 1] -= s1; F[o + 2] -= s2
+        F[r] -= t0; F[r + 1] -= t1; F[r + 2] -= t2
       }
+      for (; j <= i + 1; j++) {
+        const c = j * m + from
+        let s0 = 0, t0 = 0
+        for (let q = 0; q < n; q++) { const u = F[c + q]; s0 += F[a + q] * u; t0 += F[b + q] * u }
+        if (j <= i) F[i * m + j] -= s0
+        F[(i + 1) * m + j] -= t0
+      }
+    }
+    for (; i < m; i++) for (let j = end; j <= i; j++) {
+      const a = i * m + from, c = j * m + from
+      let s0 = 0
+      for (let q = 0; q < n; q++) s0 += F[a + q] * F[c + q]
+      F[i * m + j] -= s0
     }
   }
 }

@@ -5,9 +5,10 @@
 import { ZERO_STATS } from './defaults'
 import { exportResultObj } from './io/obj'
 import { Growth } from './remesh/bonds'
-import { B, drag, follow, grab, keep, relax, relaxPass, restore, save, type Grab, type Saved } from './remesh/brush'
+import { B, drag, follow, grab, keep, relax, restore, save, type Grab, type Saved } from './remesh/brush'
 import { newCache, prepareContext } from './remesh/context'
 import { Cloud, toSnapshot, type RunContext } from './remesh/contract'
+import { Ease } from './remesh/ease'
 import { measureQuads } from './remesh/measure'
 import { buildPlan } from './remesh/plan'
 import { rebuild } from './remesh/rebuild'
@@ -155,17 +156,22 @@ export function createSession(): Session {
 
       // The simulation is complete. Now the whole film is relaxed, as many times as was asked for.
       const passes = Math.max(0, Math.round(params.relaxPasses))
-      while (relaxed < passes) {
-        yield progress(RELAXING, relaxed / passes)
-        if (cancelled()) { yield snapshot(true, 'cancelled'); return }
-        restMove = timed('msFluid', () => relaxPass(ctx, cloud, fluid))
-        relaxed++
-        if (performance.now() - shown >= SNAPSHOT_EVERY) {
-          yield snapshot(false, 'settled')
-          shown = performance.now()
+      let film = timed('msFluid', () => filmOf(ctx, cloud, fluid))
+      if (passes > 0) {
+        const ease = timed('msFluid', () => new Ease(ctx, cloud, fluid, film))
+        while (relaxed < passes) {
+          yield progress(RELAXING, relaxed / passes)
+          if (cancelled()) { yield snapshot(true, 'cancelled'); return }
+          restMove = timed('msFluid', () => ease.pass())
+          relaxed++
+          if (performance.now() - shown >= SNAPSHOT_EVERY || relaxed === passes) {
+            timed('msFluid', () => ease.settle())
+            yield snapshot(false, 'settled')
+            shown = performance.now()
+          }
         }
+        film = timed('msFluid', () => filmOf(ctx, cloud, fluid))
       }
-      const film = timed('msFluid', () => filmOf(ctx, cloud, fluid))
       if (source === model) settled = { ctx, cloud, film, fluid, undo: [], redo: [], stroke: null }
       yield progress(RELAXING, 1)
       yield snapshot(true, 'settled', film)
