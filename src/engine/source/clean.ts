@@ -11,7 +11,7 @@ export interface CleanReport {
   flipped: number
   /** The whole mesh was inside out and has been turned. */
   insideOut: boolean
-  /** Edges with more than two triangles. */
+  /** Edges with more than two triangles, before the sheets that touch there were taken apart. */
   nonManifoldEdges: number
 }
 
@@ -95,6 +95,109 @@ function dropCollapsed(indices: Uint32Array): Uint32Array {
     kept++
   }
   return out.slice(0, kept * 3)
+}
+
+/** A flap this small, in triangles of one of its sides, is taken away whole. */
+const FLAP = 4
+
+/** Takes away the small flaps that are folded flat: two triangles back to back on the same three vertices, as quads
+ *  that share two of their sides leave them. Keeping one of the two would open a hole there. Where a whole part of the
+ *  model is doubled so, or a large piece of one, nothing is done: dropCollapsed keeps one side of it. */
+function dropFlaps(indices: Uint32Array, vertexCount: number): Uint32Array {
+  const n = indices.length / 3, first = new Map<string, number>(), twin = new Int32Array(n).fill(-1)
+  let any = false
+  for (let t = 0; t < n; t++) {
+    const a = indices[t * 3], b = indices[t * 3 + 1], c = indices[t * 3 + 2]
+    if (a === b || b === c || c === a) continue
+    // The same three vertices, from the smallest on: round one way for a triangle, and the other for its back.
+    const low = Math.min(a, b, c), [x, y] = a === low ? [b, c] : b === low ? [c, a] : [a, b]
+    const back = first.get(`${low},${y},${x}`)
+    if (back !== undefined && twin[back] < 0) { twin[t] = back; twin[back] = t; any = true } else first.set(`${low},${x},${y}`, t)
+  }
+  if (!any) return indices
+  const edges = buildEdges(indices, vertexCount), at = new Map<number, number[]>()
+  for (let t = 0; t < n; t++) if (twin[t] >= 0) for (let k = 0; k < 3; k++) {
+    const e = edges.ofTriangle[t * 3 + k], l = at.get(e)
+    if (l) l.push(t); else at.set(e, [t])
+  }
+  const seen = new Uint8Array(n), drop = new Uint8Array(n)
+  for (let t = 0; t < n; t++) {
+    if (twin[t] < 0 || seen[t]) continue
+    const flap = [t]
+    let held = false, sound = true
+    seen[t] = 1
+    for (let i = 0; i < flap.length; i++) for (const o of [twin[flap[i]], ...[0, 1, 2].flatMap(k => {
+      const e = edges.ofTriangle[flap[i] * 3 + k], l = at.get(e)!
+      // Something else than flaps is at this edge. If that is one triangle, a hole would be left there.
+      if (edges.uses[e] > l.length) held = true
+      if (edges.uses[e] === l.length + 1) sound = false
+      return l
+    })]) if (!seen[o]) { seen[o] = 1; flap.push(o) }
+    if (held && sound && flap.length <= 2 * FLAP) for (const o of flap) drop[o] = 1
+  }
+  const out: number[] = []
+  for (let t = 0; t < n; t++) if (!drop[t]) out.push(indices[t * 3], indices[t * 3 + 1], indices[t * 3 + 2])
+  return Uint32Array.from(out)
+}
+
+/** Takes apart the edges that four or more triangles share, where as many run along them one way as the other: two
+ *  sheets that touch there. Each pair of triangles but the first gets a vertex of its own in the middle of the edge, so
+ *  that the sheets no longer have it in common. The surface stays exactly where it is. */
+function partSheets(positions: Float32Array, indices: Uint32Array): { positions: Float32Array; indices: Uint32Array } {
+  for (let round = 0; round < 20; round++) {
+    const edges = buildEdges(indices, positions.length / 3), n = indices.length / 3, at = new Map<number, number[]>()
+    for (let h = 0; h < indices.length; h++) {
+      const e = edges.ofTriangle[h]
+      if (edges.uses[e] < 4) continue
+      const l = at.get(e)
+      if (l) l.push(h); else at.set(e, [h])
+    }
+    const touched = new Uint8Array(n), added: number[] = [], more: number[] = []
+    let made = positions.length / 3
+    const out = indices.slice()
+    for (const [e, corners] of at) {
+      const a = edges.vertices[e * 2], b = edges.vertices[e * 2 + 1]
+      const up = corners.filter(h => indices[h] === a), down = corners.filter(h => indices[h] === b)
+      if (up.length !== down.length || corners.some(h => touched[(h / 3) | 0])) continue
+      // The angle around the edge at which a triangle leaves it.
+      const p = (v: number, k: number): number => positions[v * 3 + k]
+      const ax = p(b, 0) - p(a, 0), ay = p(b, 1) - p(a, 1), az = p(b, 2) - p(a, 2), l = Math.hypot(ax, ay, az) || 1
+      const third = (h: number): number => indices[h - (h % 3) + ((h + 2) % 3)]
+      const away = (h: number): [number, number, number] => {
+        const v = third(h), x = p(v, 0) - p(a, 0), y = p(v, 1) - p(a, 1), z = p(v, 2) - p(a, 2), s = (x * ax + y * ay + z * az) / (l * l)
+        return [x - s * ax, y - s * ay, z - s * az]
+      }
+      const [ux, uy, uz] = away(up[0]), wx = (ay * uz - az * uy) / l, wy = (az * ux - ax * uz) / l, wz = (ax * uy - ay * ux) / l
+      const angle = (h: number): number => { const [x, y, z] = away(h); return Math.atan2(x * wx + y * wy + z * wz, x * ux + y * uy + z * uz) }
+      // The two halves of one face of the file go together: they follow each other. Of the others, those with the
+      // inside of the model between them.
+      const pairs: [number, number][] = [], left = new Set(down), alone: number[] = []
+      for (const h of up) {
+        const half = [...left].find(o => Math.abs(((o / 3) | 0) - ((h / 3) | 0)) === 1)
+        if (half === undefined) alone.push(h); else { pairs.push([h, half]); left.delete(half) }
+      }
+      for (const h of alone) {
+        let best = -1, least = Infinity
+        for (const o of left) { const d = (angle(h) - angle(o) + 4 * Math.PI) % (2 * Math.PI); if (d < least) { least = d; best = o } }
+        pairs.push([h, best]); left.delete(best)
+      }
+      for (const h of corners) touched[(h / 3) | 0] = 1
+      for (let i = 1; i < pairs.length; i++) {
+        const s = i / pairs.length, v = made++
+        added.push(p(a, 0) + s * ax, p(a, 1) + s * ay, p(a, 2) + s * az)
+        for (const h of pairs[i]) {
+          const from = indices[h], to = indices[h % 3 === 2 ? h - 2 : h + 1], c = third(h), o = h - (h % 3)
+          out[o] = from; out[o + 1] = v; out[o + 2] = c
+          more.push(v, to, c)
+        }
+      }
+    }
+    if (added.length === 0) break
+    const p2 = new Float32Array(positions.length + added.length), i2 = new Uint32Array(out.length + more.length)
+    p2.set(positions); p2.set(added, positions.length); i2.set(out); i2.set(more, out.length)
+    positions = p2; indices = i2
+  }
+  return { positions, indices }
 }
 
 /** For a triangle lower than `tolerance`: the corner that lies on the opposite side. -1 for a good triangle. */
@@ -215,7 +318,8 @@ function orient(positions: Float32Array, indices: Uint32Array, edges: EdgeTable)
 }
 
 export function cleanMesh(positions: Float32Array, input: Uint32Array, weldTolerance: number): CleanMesh {
-  const vertexCount = Math.floor(positions.length / 3), triangleCount = Math.floor(input.length / 3)
+  const triangleCount = Math.floor(input.length / 3)
+  let vertexCount = Math.floor(positions.length / 3)
   const good = new Uint8Array(vertexCount), used = new Uint8Array(vertexCount)
   for (let v = 0; v < vertexCount; v++) {
     good[v] = Number.isFinite(positions[v * 3] + positions[v * 3 + 1] + positions[v * 3 + 2]) ? 1 : 0
@@ -247,8 +351,13 @@ export function cleanMesh(positions: Float32Array, input: Uint32Array, weldToler
   let welded = 0
   for (let v = 0; v < vertexCount; v++) if (target[v] !== v) welded++
   for (let i = 0; i < w; i++) indices[i] = target[indices[i]]
-  indices = removeFlat(positions, dropCollapsed(indices), tolerance)
+  indices = removeFlat(positions, dropCollapsed(dropFlaps(indices, vertexCount)), tolerance)
   if (indices.length === 0) throw new Error('The model has no usable triangles')
+  const dropped = triangleCount - indices.length / 3
+  let nonManifoldEdges = 0
+  for (const uses of buildEdges(indices, vertexCount).uses) if (uses > 2) nonManifoldEdges++
+  if (nonManifoldEdges > 0) ({ positions, indices } = partSheets(positions, indices))
+  vertexCount = positions.length / 3
 
   // Only the vertices still in use, in their old order.
   const id = new Int32Array(vertexCount).fill(-1)
@@ -266,8 +375,6 @@ export function cleanMesh(positions: Float32Array, input: Uint32Array, weldToler
   let edges = buildEdges(indices, kept)
   const { flipped, insideOut } = orient(out, indices, edges)
   if (flipped > 0 || insideOut) edges = buildEdges(indices, kept)
-  let nonManifoldEdges = 0
-  for (let e = 0; e < edges.count; e++) if (edges.uses[e] > 2) nonManifoldEdges++
-  const report = { welded, dropped: triangleCount - indices.length / 3, flipped, insideOut, nonManifoldEdges }
+  const report = { welded, dropped, flipped, insideOut, nonManifoldEdges }
   return { positions: out, indices, edges, report }
 }

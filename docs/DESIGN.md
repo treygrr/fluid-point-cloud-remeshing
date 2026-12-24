@@ -55,6 +55,14 @@ the first that closes is taken, or the one with the fewest flaws.
 
 Steps 2 to 4 are after AutoRemesher (MIT, see `THIRD_PARTY.md`).
 
+**Rough models.** If the hard lines take up more than two vertices per square (`PLAN.CROWDED`), the model is made of
+facets rather than having hard edges, and no lines are held.
+
+**Without a lattice** (`netplan.ts`). The solver keeps a table with a row and a column for every number that has to be
+whole, and every handle and hole of the model adds some. With more than 2,500 (`PG.MOST`; the shoes have 822) no
+lattice is laid: vertices spread over the surface are joined into quads, and every quad is a place. That works for
+any surface and needs little memory, but the squares are far less regular.
+
 ### 2.3 The film (`bonds.ts`, `tension.ts`)
 
 **Growing.** The film grows over the plan ring by ring, on every part of the model at once. Into each place flows the
@@ -113,7 +121,7 @@ engine the strokes (`Session.brush`, `Session.history`).
 | Where | What |
 | --- | --- |
 | `src/engine/pipeline.ts` | `createSession()`: `loadSource`, `run` (the simulation, streamed), `rebuild`, `exportObj` |
-| `src/engine/remesh/plan.ts`, `planfield.ts`, `plangrid.ts`, `frontal.ts`, `places.ts` | the plan |
+| `src/engine/remesh/plan.ts`, `planfield.ts`, `plangrid.ts`, `frontal.ts`, `places.ts`, `netplan.ts` | the plan |
 | `src/engine/remesh/bonds.ts` | the film grows into the plan |
 | `src/engine/remesh/tension.ts` | surface tension, the knots, the connections, putting a sphere on the surface |
 | `src/engine/remesh/ease.ts` | the Relax passes |
@@ -168,3 +176,6 @@ What limits it:
 - **Parts thinner than a square.** At very low densities (under 1% on the shoes) the lattice does not close around the
   laces and the thin edges, and the rebuild falls back on the join for the whole model.
 - **A part of the model smaller than a square** may get no place.
+- **Webs.** `HairSwirls.obj` has over 900 tunnels between its strands and gets no lattice: at 30% 10,807 quads, 24%
+  regular, 370 folded, in 3 s; at 100% 35,903 quads, 27% regular (33% of the vertices of the file itself have four
+  edges). The tunnels are kept, so it cannot have fewer than about 4,800 quads.

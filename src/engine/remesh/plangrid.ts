@@ -37,6 +37,8 @@ export const PG = {
   GROUND: 1e-9,
   /** How firmly a hard line of the model is held on a line of the lattice. */
   LINE: 1e3,
+  /** The most numbers that may have to be whole: the solver keeps a table with a row and a column for each. */
+  MOST: 2500,
 } as const
 
 /** A quarter turn n times over, of a pair. */
@@ -104,7 +106,7 @@ export function planSizes(m: PlanMesh, field: PlanField, mean: number): Float64A
 
 /** Everything but the whole numbers is worked off here, once; the lattice can then be laid at any size at little cost.
  *  `lines`: per corner, 1 if the edge that it faces is a hard line of the model or a border. */
-export function planGrid(m: PlanMesh, field: PlanField, side: Float64Array, lines: Uint8Array | null = null, log: ((text: string) => void) | null = null): Lay {
+export function planGrid(m: PlanMesh, field: PlanField, side: Float64Array, lines: Uint8Array | null = null, log: ((text: string) => void) | null = null): Lay | null {
   const { V, T, tv, op, pos } = m, C = T * 3, around = field.around
 
   // ---- Comb: every triangle takes the quarter turn that makes it look the way of the one it is reached from.
@@ -245,8 +247,10 @@ export function planGrid(m: PlanMesh, field: PlanField, side: Float64Array, line
   const S = turnedAt.length, taken = new Uint8Array(V)
   for (const v of turnedAt) taken[v] = 1
   const held = lines ? linesOf(m, lines, ux, vx) : null, H = held ? held.count : 0
-  const late = 2 * (S + B) + H, solver = new Frontal(V, late, fans2(m, fans).start, fans2(m, fans).to, pos, taken)
+  const late = 2 * (S + B) + H
   log?.(`turned around ${S}, branches ${B}, closings ${closing.length}, lines ${H}, late ${late}`)
+  if (late > PG.MOST) return null
+  const solver = new Frontal(V, late, fans2(m, fans).start, fans2(m, fans).to, pos, taken)
 
   const vars = new Int32Array(64), coefs = new Float64Array(64)
   let n = 0

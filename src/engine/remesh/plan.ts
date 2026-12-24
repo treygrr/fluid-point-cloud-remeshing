@@ -15,6 +15,7 @@ import { PointGrid } from './grid'
 import { CLEAN, lineScale } from './linescale'
 import { flawsOf, placesOf, tidy, type Places } from './places'
 import { next3, planField, planMesh, prev3 } from './planfield'
+import { netPlaces } from './netplan'
 import { planGrid, planSizes } from './plangrid'
 import { triangulate } from './triangulate'
 
@@ -24,6 +25,7 @@ export const PLAN = {
   MOST: 90000,           // and no more
   STEP: 0.5,             // of a side: how far apart the vertices along a hard line are
   CLEAR: 0.3,            // of a side: no other vertex this near to one of those
+  CROWDED: 2,            // vertices along hard lines per square, at most: two are half of all the sides
   FIRM: 100,             // how firmly a triangle at a hard line is turned along it
   SIZES: [1, 1.02, 0.98, 1.04, 0.96, 1.07, 0.93, 1.1, 0.9],   // squares to a side of the asked size: what is tried
   CORNER: 0.6,           // of a side: a knot on a hard line this near to a corner of the model is on it
@@ -90,6 +92,13 @@ export function* buildPlan(ctx: RunContext, stage: string, log: ((text: string) 
       before = row
     }
     pair(before, closed ? first : corner(V[from + entries - 1]))
+  }
+  // Lines that take up more than the squares have sides are not the hard edges of a shape: the model is rough all over,
+  // or made of flat facets as large as the squares. Squares cannot keep to them, so there are none.
+  if (kind.length > PLAN.CROWDED * targetCount) {
+    log?.(`${kind.length} vertices on hard lines for ${targetCount} squares: left out`)
+    for (const list of [pos, nor, kind, edge, along, vertex, held]) list.length = 0
+    rowOf.clear(); pairs.clear(); onLine.fill(0)
   }
   const H = kind.length, near = new PointGrid(), clear = PLAN.CLEAR * side
   near.build(pos, H, Math.max(clear, 1e-12))
@@ -169,14 +178,18 @@ export function* buildPlan(ctx: RunContext, stage: string, log: ((text: string) 
   // everywhere, a little larger and smaller ones are tried: around a thin part there may be room for three squares and
   // not for two and a half. The first that closes is taken, or the one with the fewest flaws.
   let places: Places | null = null, over = 0, fewest = Infinity
-  for (const times of PLAN.SIZES) {
+  if (lay) for (const times of PLAN.SIZES) {
     yield stage
     const grid = lay(times), found = tidy(placesOf(m, grid, hard)), flaws = flawsOf(found.count, found.link, found.knot, found.knots)
     log?.(`size 1/${times}: ${found.count} places, ${flaws} flaws, ${clock()}`)
     if (flaws < fewest) { places = found; over = grid.over; fewest = flaws }
     if (flaws === 0) break
   }
-  if (!places) throw new Error('No squares could be laid over the model.')
+  if (!places) {
+    places = yield* netPlaces(ctx, stage, log)
+    fewest = flawsOf(places.count, places.link, places.knot, places.knots)
+    log?.(`no lattice: ${places.count} places from the surface, ${fewest} flaws, ${clock()}`)
+  }
 
   // ---- The knots on the hard lines: each on the line of the model itself, or on its corner.
   const holdAt = new Float64Array(places.knots * 3).fill(NaN)

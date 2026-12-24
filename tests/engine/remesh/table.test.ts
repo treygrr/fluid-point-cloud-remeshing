@@ -203,12 +203,12 @@ describe('buildWorkMesh', () => {
     expect(source.cleaning.nonManifoldEdges).toBe(6)
     const mesh = buildWorkMesh(source.positions, source.indices, 0, 0)
     assertWorkMesh(mesh)
-    // The shared edge is cut open: four triangle sides at each of its six parts, and each cube is slit along it. A
-    // vertex inside it is in four fans, the two at its ends in two.
-    expect(borders(mesh)).toBe(4 * 6)
-    expect(mesh.vertices).toBe(source.vertexCount + 5 * 3 + 2)
+    // Reading the model has taken the cubes apart along the edge, so neither has a hole. Its seven vertices are still
+    // shared, each in a fan of either cube.
+    expect(borders(mesh)).toBe(0)
+    expect(mesh.vertices).toBe(source.vertexCount + 7)
     expect(mesh.triangles).toBe(source.triangleCount)
-    expect(expectCut(source.positions, source.indices, mesh)).toBe(17)
+    expect(expectCut(source.positions, source.indices, mesh)).toBe(7)
     // The vertices that the cut made come before the room that was asked for.
     const roomy = buildWorkMesh(source.positions, source.indices, 9, 7)
     assertWorkMesh(roomy)
