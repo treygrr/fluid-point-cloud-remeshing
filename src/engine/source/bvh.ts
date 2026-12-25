@@ -9,6 +9,12 @@ const LEAF_SIZE = 4
 const BINS = 12
 const SAH_DEPTH = 48          // below this depth nodes are halved, which bounds the traversal stack
 
+/** What a tree is made of: enough to put it together again elsewhere, as in another worker. */
+export interface BvhData {
+  order: Uint32Array; bounds: Float32Array; link: Int32Array; size: Int32Array; corners: Float32Array
+  normals: Float32Array | null; tags: Int32Array | null
+}
+
 const stack = new Int32Array(256)
 const stackDistance = new Float64Array(256)
 
@@ -23,12 +29,14 @@ export class Bvh {
   /** Barycentric weights of the second and the third corner. */
   v = 0; w = 0
   distance = 0
+  /** Where the triangle is in the order of the tree: `normals` is in that order. */
+  slot = -1
 
   private readonly bounds: Float32Array      // six per node: min xyz, max xyz
   private readonly link: Int32Array          // inner node: its left child (the right one follows); leaf: first slot
   private readonly size: Int32Array          // 0 for an inner node, else the number of triangles
   private readonly corners: Float32Array     // nine per slot, in tree order
-  private readonly normals: Float32Array | null
+  readonly normals: Float32Array | null
   private readonly tags: Int32Array | null
 
   /** corners: nine numbers per triangle. faceNormals (three per triangle) are needed for facing queries, tags (one
@@ -145,6 +153,18 @@ export class Bvh {
       if (this.normals) for (let k = 0; k < 3; k++) this.normals[i * 3 + k] = faceNormals![t * 3 + k]
       if (this.tags) this.tags[i] = tags![t]
     }
+  }
+
+  /** Its arrays themselves, not copies. */
+  data(): BvhData {
+    const { order, bounds, link, size, corners, normals, tags } = this
+    return { order, bounds, link, size, corners, normals, tags }
+  }
+
+  /** The tree that `data` came from. It uses the arrays as they are. */
+  static from(data: BvhData): Bvh {
+    const tree = Object.create(Bvh.prototype) as Bvh
+    return Object.assign(tree, { tri: -1, slot: -1, x: 0, y: 0, z: 0, v: 0, w: 0, distance: 0, count: data.corners.length / 9 }, data)
   }
 
   /** The closest point within maxDistance, over all triangles. */
@@ -302,10 +322,60 @@ export class Bvh {
     return this.finish(slot, bestV, bestW, best)
   }
 
+  /** Whether anything is on the ray within maxDistance. The direction must have length 1. The quicker question than
+   *  raycast: any triangle will do. */
+  blocked(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, maxDistance: number): boolean {
+    if (this.count === 0) return false
+    const { bounds, link, size, corners } = this
+    const ix = 1 / dx, iy = 1 / dy, iz = 1 / dz
+    let top = 0
+    stack[top++] = 0
+    while (top > 0) {
+      const node = stack[--top], o = node * 6
+      // A direction along an axis gives infinities here, and NaN right on a wall: that lets the ray in, not out.
+      let a = (bounds[o] - ox) * ix, b = (bounds[o + 3] - ox) * ix
+      let t0 = a < b ? a : b, t1 = a < b ? b : a
+      a = (bounds[o + 1] - oy) * iy; b = (bounds[o + 4] - oy) * iy
+      if (a < b) { if (a > t0) t0 = a; if (b < t1) t1 = b } else { if (b > t0) t0 = b; if (a < t1) t1 = a }
+      a = (bounds[o + 2] - oz) * iz; b = (bounds[o + 5] - oz) * iz
+      if (a < b) { if (a > t0) t0 = a; if (b < t1) t1 = b } else { if (b > t0) t0 = b; if (a < t1) t1 = a }
+      if (t0 > t1 * 1.0000001 || t1 < 0 || t0 > maxDistance) continue
+      const n = size[node], first = link[node]
+      if (n === 0) {
+        const l = first * 6, r = l + 6
+        const side = (bounds[r] + bounds[r + 3] - bounds[l] - bounds[l + 3]) * dx
+          + (bounds[r + 1] + bounds[r + 4] - bounds[l + 1] - bounds[l + 4]) * dy
+          + (bounds[r + 2] + bounds[r + 5] - bounds[l + 2] - bounds[l + 5]) * dz
+        stack[top++] = side > 0 ? first + 1 : first
+        stack[top++] = side > 0 ? first : first + 1
+        continue
+      }
+      for (let i = first; i < first + n; i++) {
+        const c = i * 9
+        const ax = corners[c], ay = corners[c + 1], az = corners[c + 2]
+        const e1x = corners[c + 3] - ax, e1y = corners[c + 4] - ay, e1z = corners[c + 5] - az
+        const e2x = corners[c + 6] - ax, e2y = corners[c + 7] - ay, e2z = corners[c + 8] - az
+        const hx = dy * e2z - dz * e2y, hy = dz * e2x - dx * e2z, hz = dx * e2y - dy * e2x
+        const det = e1x * hx + e1y * hy + e1z * hz
+        if (det === 0) continue
+        const f = 1 / det, sx = ox - ax, sy = oy - ay, sz = oz - az
+        const v = f * (sx * hx + sy * hy + sz * hz)
+        if (!(v >= 0 && v <= 1)) continue
+        const gx = sy * e1z - sz * e1y, gy = sz * e1x - sx * e1z, gz = sx * e1y - sy * e1x
+        const w = f * (dx * gx + dy * gy + dz * gz)
+        if (!(w >= 0 && v + w <= 1)) continue
+        const t = f * (e2x * gx + e2y * gy + e2z * gz)
+        if (t > 0 && t <= maxDistance) return true
+      }
+    }
+    return false
+  }
+
   private finish(slot: number, v: number, w: number, distance: number): boolean {
     if (slot < 0) return false
     const { corners } = this, c = slot * 9, u = 1 - v - w
     this.tri = this.order[slot]
+    this.slot = slot
     this.v = v; this.w = w
     this.x = u * corners[c] + v * corners[c + 3] + w * corners[c + 6]
     this.y = u * corners[c + 1] + v * corners[c + 4] + w * corners[c + 7]

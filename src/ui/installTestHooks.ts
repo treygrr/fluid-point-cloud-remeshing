@@ -1,6 +1,6 @@
 // Puts window.__app in place: see testHooks.ts.
 import { useBrushStore, useViewStore } from './store'
-import type { AppStore } from './store'
+import type { AppStore, Look } from './store'
 import type { Viewport } from './viewport/Viewport'
 
 export function installTestHooks(store: AppStore, viewport: () => Viewport | null): void {
@@ -13,6 +13,15 @@ export function installTestHooks(store: AppStore, viewport: () => Viewport | nul
     setParams: partial => store.setParams(partial),
     run: () => store.run(),
     rebuild: () => store.rebuild(),
+    async bake(settings) {
+      Object.assign(store.bakeSettings, settings)
+      const { size, charts, used, missed, range, reach, ms, msUnwrap, maps } = await store.bake()
+      return { size, charts, used, missed, range, reach, ms, msUnwrap, maps: Object.keys(maps) }
+    },
+    baked: () => store.baked,
+    bakeFiles: () => store.bakeFiles(),
+    setLook: look => { store.look = look as Look },
+    look: (from, nearer, at) => viewport()?.lookFrom(from, nearer, at),
     state: () => ({
       status: store.status, source: store.source, stats: store.stats, rounds: store.stats?.rounds ?? 0,
       settled: store.settled, error: store.error, tool: brush.tool, undo: store.undoCount, redo: store.redoCount,

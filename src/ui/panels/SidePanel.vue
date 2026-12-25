@@ -1,10 +1,9 @@
 <script setup lang="ts">
 // The tab area on the right; see tabs.ts.
-import { computed, ref } from 'vue'
-import { panelTabs } from './tabs'
+import { computed } from 'vue'
+import { openTab, panelTabs } from './tabs'
 
-const selected = ref('results')
-const tab = computed(() => panelTabs.find(t => t.id === selected.value) ?? panelTabs[0])
+const tab = computed(() => panelTabs.find(t => t.id === openTab.value) ?? panelTabs[0])
 </script>
 
 <template>
@@ -12,7 +11,7 @@ const tab = computed(() => panelTabs.find(t => t.id === selected.value) ?? panel
     <div class="tabs" role="tablist">
       <button
         v-for="t in panelTabs" :key="t.id" role="tab" :aria-selected="t.id === tab.id" :data-tab="t.id"
-        @click="selected = t.id"
+        @click="openTab = t.id"
       >{{ t.label }}</button>
     </div>
     <div class="content"><KeepAlive><component :is="tab.component" :key="tab.id" /></KeepAlive></div>

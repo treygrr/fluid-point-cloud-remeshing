@@ -5,9 +5,11 @@ import {
   Mesh, MeshStandardMaterial, MOUSE, PerspectiveCamera, Raycaster, Scene, Vector2, Vector3, WebGLRenderer,
 } from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
+import type { Baked } from '../../engine/bake/types'
 import type { Snapshot, SourceInfo, SourceInput, Vec3 } from '../../engine/types'
 import { DEFAULT_VIEW } from '../store'
-import type { ViewSettings } from '../store'
+import type { Look, ViewSettings } from '../store'
+import { BakedLayer } from './baked'
 import { BrushRing } from './brushRing'
 import { pickSphere, type Pick } from './picking'
 import { Quads, quadEdges } from './quads'
@@ -50,6 +52,7 @@ export class Viewport {
   private readonly modelNearer = { value: 0 }
   private readonly fluidNearer = { value: 0 }
   private readonly quads = new Quads(QUAD_COLOURS, this.meshNearer)
+  private readonly baked: BakedLayer
   private readonly spheres = new Spheres(this.fluidNearer, FOV)
   private readonly ring = new BrushRing()
   private readonly raycaster = new Raycaster()
@@ -87,9 +90,10 @@ export class Viewport {
     }), nearer(this.modelNearer)))
     this.model.visible = false
     this.modelEdges.visible = this.modelEdges.frustumCulled = false
-    this.quads.object.renderOrder = 1
+    this.baked = new BakedLayer(this.meshNearer, Math.min(8, this.renderer.capabilities.getMaxAnisotropy()))
+    this.quads.object.renderOrder = this.baked.object.renderOrder = 1
     this.spheres.object.renderOrder = 2
-    this.scene.add(this.model, this.modelEdges, this.quads.object, this.spheres.object, this.ring.object)
+    this.scene.add(this.model, this.modelEdges, this.quads.object, this.baked.object, this.spheres.object, this.ring.object)
 
     this.controls = new OrbitControls(this.camera, this.canvas)
     this.controls.zoomToCursor = true
@@ -153,6 +157,28 @@ export class Viewport {
     this.hasQuads = this.quads.set(mesh)
     this.meshSide = mesh ? meanSide(mesh.sizes) : 0
     this.show()
+  }
+
+  /** What was baked onto the mesh; null when there is nothing for the mesh that is shown. */
+  setBaked(baked: Baked | null): void {
+    this.baked.set(baked)
+    this.show()
+  }
+
+  setLook(look: Look): void {
+    this.baked.setLook(look)
+    this.show()
+  }
+
+  /** Looks at the model, or at a place of it, from a side. `nearer`: how many times closer than for all of it. */
+  lookFrom(from: Vec3, nearer = 1, at?: Vec3): void {
+    this.camera.position.copy(this.controls.target).add(new Vector3(...from))
+    this.frame()
+    const way = this.camera.position.clone().sub(this.controls.target).divideScalar(nearer)
+    if (at) this.controls.target.set(...at)
+    this.camera.position.copy(this.controls.target).add(way)
+    this.controls.update()
+    this.requestRender()
   }
 
   /** The sphere of the fluid under a place of the window, if the fluid is shown and one is there. */
@@ -259,13 +285,16 @@ export class Viewport {
     // The fluid makes way for the mesh that was rebuilt from it, unless it is asked to stay.
     const fluid = this.fluid !== null && (view.spheres || view.squares || view.anchors || view.links)
       && (!quads || view.fluidOnMesh || this.brushing)
-    this.model.visible = this.source !== null && view.source
+    // Baked, the mesh has all that the original has: that one would only come through it.
+    const baked = quads && view.quads && this.baked.shows
+    this.model.visible = this.source !== null && view.source && !baked
     if (this.model.visible) this.shadeModel()
     this.modelEdges.visible = this.source !== null && view.sourceEdges
     if (this.modelEdges.visible) this.makeModelEdges()
     this.modelEdges.material.color.set(view.source ? MODEL_EDGE.on : MODEL_EDGE.bare)
     this.quads.object.visible = quads
-    this.quads.show(view.quads, view.edges, !view.quads && !view.source)
+    this.baked.object.visible = baked
+    this.quads.show(view.quads && !baked, view.edges && (!baked || view.bakedEdges), !view.quads && !view.source)
     this.spheres.object.visible = fluid
     this.spheres.show(view.spheres, view.squares, view.anchors, view.links)
     this.meshNearer.value = quads ? QUADS_NEARER * this.meshSide : 0
@@ -313,6 +342,7 @@ export class Viewport {
     this.modelEdges.geometry.dispose()
     this.modelEdges.material.dispose()
     this.quads.dispose()
+    this.baked.dispose()
     this.spheres.dispose()
     this.ring.dispose()
     this.renderer.dispose()

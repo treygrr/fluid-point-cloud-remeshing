@@ -2,11 +2,13 @@
 import { ref } from 'vue'
 import { SAMPLE_NAMES } from '../engine/testmeshes'
 import { MODEL_EXTENSIONS } from './io/loadFile'
+import { PICTURE_TYPES } from './io/paint'
+import { openTab } from './panels/tabs'
 import { useAppStore } from './store'
 
 const store = useAppStore()
 const picker = ref<HTMLInputElement | null>(null)
-const accept = MODEL_EXTENSIONS.map(e => `.${e}`).join(',') + ',.bin'
+const accept = MODEL_EXTENSIONS.map(e => `.${e}`).join(',') + `,.bin,.mtl,${PICTURE_TYPES}`
 
 const LABELS: Record<string, string> = { cubeTurned: 'Turned Cube' }
 const sampleLabel = (name: string): string => LABELS[name] ?? name[0].toUpperCase() + name.slice(1)
@@ -23,6 +25,12 @@ function onSample(event: Event): void {
   select.value = ''
   select.blur()
   store.loadSample(name).catch(() => undefined)
+}
+
+/** The settings and the maps are on the tab of its own. */
+function bake(): void {
+  openTab.value = 'bake'
+  store.bakeQuietly()
 }
 
 async function exportObj(): Promise<void> {
@@ -57,7 +65,7 @@ async function exportObj(): Promise<void> {
       <input v-model="store.autoRun" type="checkbox" data-role="auto-run">Auto Run
     </label>
     <button
-      class="btn primary run" data-action="run" :disabled="!store.source || store.status === 'loading' || store.status === 'rebuilding'"
+      class="btn primary run" data-action="run" :disabled="!store.source || store.status === 'loading' || store.status === 'rebuilding' || store.status === 'baking'"
       title="Simulates the fluid: the spheres start on vertices of the model, and surface tension draws them into a film of squares that meet at their anchors."
       @click="store.runQuietly()"
     >Simulate</button>
@@ -68,7 +76,12 @@ async function exportObj(): Promise<void> {
       @click="store.rebuildQuietly()"
     >Rebuild Mesh</button>
     <button
-      class="btn" data-action="export" :disabled="!store.fluid || store.status === 'running' || store.status === 'rebuilding'"
+      class="btn primary" data-action="bake" :disabled="!store.mesh || store.status !== 'done'"
+      title="Unwraps the rebuilt mesh and bakes the normals, distance, occlusion and textures of the original onto it. The settings are under Bake, on the right."
+      @click="bake"
+    >Bake Maps</button>
+    <button
+      class="btn" data-action="export" :disabled="!store.fluid || store.status !== 'done'"
       title="The rebuilt mesh; before it is rebuilt, the spheres as points." @click="exportObj"
     >Export OBJ</button>
   </header>

@@ -29,6 +29,7 @@ const GROUPS: Group[] = [
     { key: 'quads', label: 'Faces', help: 'The faces of the quads.' },
     { key: 'edges', label: 'Edges', help: 'The edges of the quads. Alone they are a wireframe.' },
     { key: 'smooth', label: 'Smooth', help: 'Smooth shading. Hard edges stay hard.' },
+    { key: 'bakedEdges', label: 'On Baked Maps', help: 'Draws the edges of the quads also while the baked maps are shown.' },
   ] },
 ]
 const idle = (group: Group, item: Switch): boolean =>

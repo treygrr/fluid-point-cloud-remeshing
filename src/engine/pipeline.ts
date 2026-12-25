@@ -2,6 +2,9 @@
 //
 // Only the order of the steps is decided here. What a step does is in its own file under remesh/, and what it may rely
 // on is in remesh/contract.ts.
+import { alone, bake, type Finished } from './bake/bake'
+import { writeFiles } from './bake/files'
+import type { Painted } from './bake/paint'
 import { ZERO_STATS } from './defaults'
 import { exportResultObj } from './io/obj'
 import { Growth } from './remesh/bonds'
@@ -56,14 +59,19 @@ export function createSession(): Session {
   let cache = newCache()
   // The film of the last run that came to rest. A run that was cancelled leaves none.
   let settled: Settled | null = null
+  // What the file has besides the shape, for baking, and what the last bake left to write files from.
+  let painted: Painted | null = null
+  let finished: Finished | null = null
 
   return {
     async loadSource(input, onProgress) {
       result = null
       source = null
       settled = null
+      painted = finished = null
       cache = newCache()
       source = prepareSource(input, { onProgress })
+      if (input.skin) painted = { ...input.skin, positions: input.positions, indices: input.indices, materials: [], pictures: [] }
       return source.info
     },
 
@@ -263,6 +271,25 @@ export function createSession(): Session {
       return result
     },
 
+    setPaint(materials, pictures) {
+      if (!painted) return
+      painted.materials = materials
+      for (const { at, picture } of pictures) painted.pictures[at] = picture
+    },
+
+    async bake(settings, { farm = alone, onProgress = () => undefined, signal } = {}) {
+      if (!source || !result?.mesh) throw new Error('There is no mesh to bake onto. Rebuild it first.')
+      finished = null
+      const done = await bake(source, painted, result.mesh, settings, farm, onProgress, () => signal?.cancelled === true)
+      finished = done.finished
+      return done.baked
+    },
+
+    async bakeFiles() {
+      if (!finished) throw new Error('Nothing has been baked yet.')
+      return writeFiles(finished)
+    },
+
     exportObj() {
       if (!result) throw new Error('There is nothing to export yet.')
       return exportResultObj(result.mesh ?? { points: result.fluid.points }, source?.info.name)
@@ -272,6 +299,7 @@ export function createSession(): Session {
       source = null
       result = null
       settled = null
+      painted = finished = null
       cache = newCache()
     },
   }

@@ -1,4 +1,5 @@
 // The page's side of the protocol: starts the worker, pairs replies with requests (docs/DESIGN.md, section 3).
+import type { Baked, BakeSettings, Material, Picture } from '../engine/bake/types'
 import type { BrushEvent, Brushed, Params, Snapshot, SourceInfo, SourceInput, Stats } from '../engine/types'
 import type { FromWorker, ToWorker } from './protocol'
 
@@ -60,7 +61,7 @@ export class EngineClient {
         resolve(message.info)
         return true
       },
-      [input.positions.buffer, input.indices.buffer],
+      [input.positions, input.indices, ...Object.values(input.skin ?? {}).filter(part => part !== null)].map(part => part.buffer as ArrayBuffer),
     )
   }
 
@@ -106,6 +107,44 @@ export class EngineClient {
       (message, resolve) => {
         if (message.type !== 'obj') return false
         resolve(message.text)
+        return true
+      },
+    )
+  }
+
+  /** What the model is painted with. Transfers the pixels of the pictures. */
+  setPaint(materials: Material[], pictures: { at: number; picture: Picture }[]): Promise<void> {
+    return this.request<void>(
+      id => ({ type: 'paint', id, materials, pictures }),
+      (message, resolve) => {
+        if (message.type !== 'painted') return false
+        resolve()
+        return true
+      },
+      pictures.map(({ picture }) => picture.pixels.buffer as ArrayBuffer),
+    )
+  }
+
+  /** Bakes what the original has onto the rebuilt mesh. */
+  bake(settings: BakeSettings, onProgress?: ProgressHandler): Promise<Baked> {
+    return this.request<Baked>(
+      id => ({ type: 'bake', id, settings: { ...settings } }),
+      (message, resolve) => {
+        if (message.type === 'progress') onProgress?.(message.stage, message.fraction)
+        if (message.type !== 'baked') return false
+        resolve(message.baked)
+        return true
+      },
+    )
+  }
+
+  /** The last bake as files, in one ZIP. */
+  bakeFiles(): Promise<Uint8Array<ArrayBuffer>> {
+    return this.request<Uint8Array<ArrayBuffer>>(
+      id => ({ type: 'bakeFiles', id }),
+      (message, resolve) => {
+        if (message.type !== 'files') return false
+        resolve(message.zip)
         return true
       },
     )

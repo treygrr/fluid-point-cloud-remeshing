@@ -51,6 +51,8 @@ export class PreparedSource {
   readonly positions: Float32Array
   readonly indices: Uint32Array
   readonly edges: EdgeTable
+  /** Per triangle, the triangle of the input that it is, or is a part of. */
+  readonly origin: Uint32Array
   readonly vertexCount: number
   readonly triangleCount: number
 
@@ -65,7 +67,8 @@ export class PreparedSource {
   readonly cornerNormals: Float32Array
   readonly faceAreas: Float32Array
 
-  private readonly bvh: Bvh
+  /** The tree behind the queries below. */
+  readonly bvh: Bvh
   private sampleSet: Samples | null = null
 
   constructor(input: SourceInput, options: PrepareOptions = {}) {
@@ -76,6 +79,7 @@ export class PreparedSource {
     const mesh = cleanMesh(input.positions, input.indices, options.weldTolerance ?? 1e-6)
     const { positions, indices, edges } = mesh
     this.positions = positions; this.indices = indices; this.edges = edges; this.cleaning = mesh.report
+    this.origin = mesh.origin
     this.vertexCount = positions.length / 3
     this.triangleCount = indices.length / 3
     const bboxMin: Vec3 = [Infinity, Infinity, Infinity], bboxMax: Vec3 = [-Infinity, -Infinity, -Infinity]

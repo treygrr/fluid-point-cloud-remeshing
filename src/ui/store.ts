@@ -1,20 +1,37 @@
 // The state of the app: the model, the settings, the fluid as it streams in, and the mesh that is rebuilt from it.
 import { defineStore } from 'pinia'
 import { computed, markRaw, reactive, ref, shallowRef, watch } from 'vue'
+import { DEFAULT_BAKE } from '../engine/bake/types'
+import type { Baked, BakeSettings, MapKind } from '../engine/bake/types'
 import { makeParams } from '../engine/defaults'
 import { TEST_MESHES } from '../engine/testmeshes'
 import type { SampleName } from '../engine/testmeshes'
 import type { BrushEvent, Brushed, Params, Snapshot, SourceInfo, SourceInput, Stats } from '../engine/types'
 import { EngineClient } from '../worker/client'
 import { loadModelFiles } from './io/loadFile'
+import type { LoadedModel } from './io/loadFile'
+import { addPictures as placePictures, isPicture } from './io/paint'
+import type { PaintPlan } from './io/paint'
 import { mergeParams, parseParams } from './params'
 
-export type Status = 'empty' | 'loading' | 'running' | 'rebuilding' | 'done' | 'error'
+export type Status = 'empty' | 'loading' | 'running' | 'rebuilding' | 'baking' | 'done' | 'error'
+/** How the rebuilt mesh is shown once it is baked: as it is, with all its maps, or one of them. */
+export type Look = 'plain' | 'all' | MapKind
 
 export const RUN_DELAY = 250   // ms of quiet after a change of the settings before the engine runs again
 /** ms of quiet after a brush stroke before a mesh that was rebuilt is rebuilt again from the fluid as it is now. */
 export const REBUILD_DELAY = 350
-const PARAMS_KEY = 'fpcr.params', VIEW_KEY = 'fpcr.spheres.view', AUTO_KEY = 'fpcr.autoRun', BRUSH_KEY = 'fpcr.brush'
+const PARAMS_KEY = 'fpcr.params', VIEW_KEY = 'fpcr.spheres.view', AUTO_KEY = 'fpcr.autoRun', BRUSH_KEY = 'fpcr.brush', BAKE_KEY = 'fpcr.bake'
+
+function storedBake(): BakeSettings {
+  const settings: BakeSettings = { ...DEFAULT_BAKE }
+  try {
+    for (const [key, value] of Object.entries((JSON.parse(readStorage(BAKE_KEY) ?? '{}') ?? {}) as object)) {
+      if (key in settings && typeof value === typeof settings[key as keyof BakeSettings]) Object.assign(settings, { [key]: value })
+    }
+  } catch { /* damaged storage: the defaults */ }
+  return settings
+}
 
 const messageOf = (error: unknown): string => error instanceof Error ? error.message : String(error)
 
@@ -43,6 +60,16 @@ export const useAppStore = defineStore('app', () => {
   const settled = ref(false)
   /** The mesh that was rebuilt from the fluid shown; null until it is rebuilt, and again when a new run starts. */
   const mesh = shallowRef<Snapshot | null>(null)
+
+  /** The maps that were baked onto the mesh shown; null until they are, and again when the mesh is another. */
+  const baked = shallowRef<Baked | null>(null)
+  const look = ref<Look>('all')
+  const bakeSettings = ref<BakeSettings>(storedBake())
+  watch(bakeSettings, value => writeStorage(BAKE_KEY, JSON.stringify(value)), { deep: true })
+  /** What the model is painted with; null when its file has no texture places and no colours. */
+  const paint = shallowRef<PaintPlan | null>(null)
+  const hasTexturePlaces = ref(false)
+  watch(mesh, () => { baked.value = null })
 
   const params = ref<Params>(parseParams(readStorage(PARAMS_KEY)))
   const autoRun = ref(readStorage(AUTO_KEY) !== 'false')
@@ -181,6 +208,42 @@ export const useAppStore = defineStore('app', () => {
     rebuildTimer = setTimeout(rebuildQuietly, REBUILD_DELAY)
   }
 
+  /** Bakes what the original has onto the rebuilt mesh. */
+  async function bake(): Promise<Baked> {
+    if (!mesh.value || status.value !== 'done') throw new Error('Rebuild the mesh first: there is nothing to bake onto.')
+    const onto = mesh.value
+    status.value = 'baking'
+    error.value = null
+    onProgress('Unwrapping the Mesh', 0)
+    try {
+      const out = await client.bake(bakeSettings.value, onProgress)
+      if (mesh.value !== onto) throw new Error('The mesh changed while it was baked.')
+      if (status.value === 'baking') { status.value = 'done'; onProgress('', 1) }
+      baked.value = markRaw(out)
+      if (look.value !== 'all' && look.value !== 'plain' && !out.maps[look.value]) look.value = 'all'
+      return out
+    } catch (reason) {
+      if (status.value === 'baking') {
+        status.value = 'error'
+        error.value = messageOf(reason)
+      }
+      throw reason
+    }
+  }
+  const bakeQuietly = (): void => { bake().catch(() => undefined) }
+  const bakeFiles = (): Promise<Uint8Array<ArrayBuffer>> => client.bakeFiles()
+
+  /** Adds pictures to the model: to the materials that miss them. */
+  async function addPictures(files: readonly File[]): Promise<void> {
+    if (!paint.value || !source.value) throw new Error('Load a model first.')
+    if (!hasTexturePlaces.value) throw new Error('This model has no texture coordinates (UVs), so a picture has no place on it.')
+    const model = source.value, { plan, left } = await placePictures(paint.value, files)
+    if (source.value !== model) return
+    await client.setPaint(plan.materials, plan.fresh)
+    paint.value = markRaw({ ...plan, fresh: [] })
+    if (left.length > 0) error.value = `No material had a place for ${left.map(name => `"${name}"`).join(', ')}.`
+  }
+
   function brushed(out: Brushed): void {
     fluid.value = markRaw(out.mesh)
     undoCount.value = out.undo
@@ -246,7 +309,7 @@ export const useAppStore = defineStore('app', () => {
   let loadToken = 0
 
   /** Shows the model `read` returns. When reading fails, the model before it stays, and `error` says why. */
-  async function load(read: () => SourceInput | Promise<SourceInput>): Promise<SourceInfo> {
+  async function load(read: () => LoadedModel | Promise<LoadedModel>): Promise<SourceInfo> {
     clearTimeout(timer)
     const token = ++loadToken
     const superseded = (): Error => new Error('Another model was loaded instead.')
@@ -259,16 +322,19 @@ export const useAppStore = defineStore('app', () => {
       await new Promise(resolve => setTimeout(resolve))        // lets the page show that it is busy
       const input = await read()
       if (token !== loadToken) throw superseded()
-      const { name, positions, indices } = input
+      const { name, positions, indices, skin, paint: plan } = input
       const visible: SourceInput = { name, positions: positions.slice(), indices: indices.slice() }
       handedOver = true
       runToken++
       latestRun = null
-      const info = await client.loadSource(input, (stage, fraction) => {
+      const info = await client.loadSource({ name, positions, indices, skin }, (stage, fraction) => {
         if (token === loadToken) onProgress(stage, fraction)
       })
       if (token !== loadToken) throw superseded()
       forgetModel()
+      if (plan) await client.setPaint(plan.materials, plan.fresh)
+      paint.value = plan && skin && (skin.uvs || skin.colors || plan.materials.length > 1) ? markRaw({ ...plan, fresh: [] }) : null
+      hasTexturePlaces.value = skin?.uvs != null
       sourceMesh.value = markRaw(visible)
       source.value = markRaw(info)
       status.value = 'done'
@@ -283,13 +349,21 @@ export const useAppStore = defineStore('app', () => {
           source.value = null
           sourceMesh.value = null
           forgetModel()
+          paint.value = null
         }
       }
       throw reason
     }
   }
 
-  const loadFiles = (files: readonly File[]): Promise<SourceInfo> => load(() => loadModelFiles(files))
+  /** Opens a model with what belongs to it. Pictures alone are added to the model that is loaded. */
+  async function loadFiles(files: readonly File[]): Promise<SourceInfo> {
+    if (source.value && files.length > 0 && files.every(isPicture)) {
+      try { await addPictures(files) } catch (reason) { error.value = messageOf(reason); throw reason }
+      return source.value
+    }
+    return load(() => loadModelFiles(files))
+  }
 
   function loadSample(name: string): Promise<SourceInfo> {
     return load(() => {
@@ -307,9 +381,9 @@ export const useAppStore = defineStore('app', () => {
 
   return {
     source, sourceMesh, status, error, progress, fluid, stats, settled, mesh, params, autoRun,
-    canBrush, undoCount, redoCount,
+    canBrush, undoCount, redoCount, baked, look, bakeSettings, paint, hasTexturePlaces,
     setParams, resetParams, run, runQuietly, cancel, rebuild, rebuildQuietly, loadFiles, loadSample, exportObj,
-    brush, undo, redo, dismissError,
+    bake, bakeQuietly, bakeFiles, addPictures, brush, undo, redo, dismissError,
   }
 })
 
@@ -331,12 +405,13 @@ export interface ViewSettings {
   quads: boolean             // the faces of its quads
   edges: boolean             // their edges
   smooth: boolean            // shaded smooth, except across hard edges; else flat
+  bakedEdges: boolean        // the edges of the quads also over the baked maps
 }
 
 export const DEFAULT_VIEW: Readonly<ViewSettings> = {
   original: true, source: true, sourceEdges: false, sourceSmooth: false,
   fluid: true, spheres: true, squares: true, anchors: true, links: true, fluidOnMesh: false,
-  rebuilt: true, quads: true, edges: true, smooth: false,
+  rebuilt: true, quads: true, edges: true, smooth: false, bakedEdges: false,
 }
 
 export const useViewStore = defineStore('view', () => {

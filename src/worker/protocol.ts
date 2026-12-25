@@ -1,5 +1,6 @@
 // The messages between the page and the worker. `id` pairs a reply with its request. A new `run` cancels the one
 // before it.
+import type { Baked, BakeSettings, Material, Picture } from '../engine/bake/types'
 import type { BrushEvent, Params, Snapshot, SourceInfo, SourceInput, Stats } from '../engine/types'
 
 export type ToWorker =
@@ -10,6 +11,9 @@ export type ToWorker =
   | { type: 'brush'; id: number; event: BrushEvent }
   | { type: 'history'; id: number; step: -1 | 1 }
   | { type: 'exportObj'; id: number }
+  | { type: 'paint'; id: number; materials: Material[]; pictures: { at: number; picture: Picture }[] }
+  | { type: 'bake'; id: number; settings: BakeSettings }
+  | { type: 'bakeFiles'; id: number }
 
 export type FromWorker =
   | { type: 'sourceReady'; id: number; info: SourceInfo }
@@ -18,4 +22,7 @@ export type FromWorker =
   | { type: 'rebuilt'; id: number; mesh: Snapshot; stats: Stats }
   | { type: 'brushed'; id: number; mesh: Snapshot; undo: number; redo: number; connected?: number }
   | { type: 'obj'; id: number; text: string }
+  | { type: 'painted'; id: number }
+  | { type: 'baked'; id: number; baked: Baked }
+  | { type: 'files'; id: number; zip: Uint8Array<ArrayBuffer> }
   | { type: 'error'; id: number; message: string }

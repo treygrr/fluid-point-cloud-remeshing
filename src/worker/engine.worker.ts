@@ -1,9 +1,12 @@
 // The Web Worker: owns a Session and speaks the protocol of protocol.ts.
 //
 // Requests are answered one after another, in the order they came. A new `run` or `loadSource` cancels the run in
-// flight. Every `run` is answered by a final snapshot or by an error, also when it was cancelled.
+// flight. Every `run` is answered by a final snapshot or by an error, also when it was cancelled. Whatever changes the
+// mesh cancels the bake in flight, which is then answered by an error.
+import type { Farm } from '../engine/bake/bake'
 import { createSession } from '../engine/pipeline'
 import type { Session, Snapshot } from '../engine/types'
+import { WorkerFarm } from './farm'
 import type { FromWorker, ToWorker } from './protocol'
 
 type Post = (message: FromWorker, transfer: Transferable[]) => void
@@ -41,9 +44,11 @@ function copyOf(source: Snapshot): { mesh: Snapshot; buffers: ArrayBufferLike[] 
 }
 
 /** The worker's logic without the worker, so that it can be tested in Node. Returns the message handler. */
-export function serveSession(session: Session, post: Post): (message: ToWorker) => void {
+export function serveSession(session: Session, post: Post, farm?: Farm): (message: ToWorker) => void {
   let queue: Promise<void> = Promise.resolve()
   let latest: { id: number; signal: { cancelled: boolean } } | null = null
+
+  let baking: { cancelled: boolean } | null = null
 
   const cancelRun = (): void => { if (latest) latest.signal.cancelled = true }
 
@@ -76,6 +81,7 @@ export function serveSession(session: Session, post: Post): (message: ToWorker) 
 
   return message => {
     const { id } = message
+    if (baking && message.type !== 'bakeFiles' && message.type !== 'exportObj') baking.cancelled = true
     switch (message.type) {
       case 'loadSource':
         cancelRun()
@@ -111,6 +117,28 @@ export function serveSession(session: Session, post: Post): (message: ToWorker) 
           post({ type: 'brushed', id, mesh, undo: out.undo, redo: out.redo, connected: out.connected }, buffers as Transferable[])
         })
         break
+      case 'paint':
+        enqueue(id, () => {
+          session.setPaint(message.materials, message.pictures)
+          post({ type: 'painted', id }, [])
+        })
+        break
+      case 'bake': {
+        const signal = baking = { cancelled: false }
+        enqueue(id, async () => {
+          const onProgress = (stage: string, fraction: number): void => post({ type: 'progress', id, stage, fraction }, [])
+          const baked = await session.bake(message.settings, { farm, onProgress, signal })
+          // The mesh stays with the session, which writes files from it; the maps are made for the page alone.
+          post({ type: 'baked', id, baked }, Object.values(baked.maps).map(map => map.buffer as ArrayBuffer))
+        })
+        break
+      }
+      case 'bakeFiles':
+        enqueue(id, async () => {
+          const zip = await session.bakeFiles()
+          post({ type: 'files', id, zip }, [zip.buffer])
+        })
+        break
       case 'exportObj':
         enqueue(id, () => post({ type: 'obj', id, text: session.exportObj() }, []))
         break
@@ -134,6 +162,6 @@ function turn(): Promise<void> {
 }
 
 if ('WorkerGlobalScope' in globalThis) {
-  const handle = serveSession(createSession(), (message, transfer) => self.postMessage(message, { transfer }))
+  const handle = serveSession(createSession(), (message, transfer) => self.postMessage(message, { transfer }), new WorkerFarm())
   self.onmessage = (event: MessageEvent<ToWorker>) => handle(event.data)
 }

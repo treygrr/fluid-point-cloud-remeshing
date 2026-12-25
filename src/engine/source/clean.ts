@@ -19,8 +19,13 @@ export interface CleanMesh {
   positions: Float32Array
   indices: Uint32Array
   edges: EdgeTable
+  /** Per triangle, the one of the input that it is, or is a part of. */
+  origin: Uint32Array
   report: CleanReport
 }
+
+/** Triangles, and per triangle the one of the input that it came from. */
+interface Faces { indices: Uint32Array; origin: Uint32Array }
 
 /** Merges vertices closer than `tolerance`. Returns the representative of every vertex (its own id if kept). */
 function weld(positions: Float32Array, used: Uint8Array, min: number[], tolerance: number): Uint32Array {
@@ -66,7 +71,7 @@ function weld(positions: Float32Array, used: Uint8Array, min: number[], toleranc
 }
 
 /** Drops triangles with a repeated vertex, and every triangle that uses the same three vertices as an earlier one. */
-function dropCollapsed(indices: Uint32Array): Uint32Array {
+function dropCollapsed({ indices, origin }: Faces): Faces {
   const n = indices.length / 3
   let bits = 4
   while (1 << bits < n * 2) bits++
@@ -74,7 +79,7 @@ function dropCollapsed(indices: Uint32Array): Uint32Array {
   const table = new Int32Array(mask + 1).fill(-1)
   const sorted = new Uint32Array(n * 3)
   let kept = 0
-  const out = new Uint32Array(n * 3)
+  const out = new Uint32Array(n * 3), from = new Uint32Array(n)
   for (let t = 0; t < n; t++) {
     const a = indices[t * 3], b = indices[t * 3 + 1], c = indices[t * 3 + 2]
     if (a === b || b === c || c === a) continue
@@ -92,9 +97,10 @@ function dropCollapsed(indices: Uint32Array): Uint32Array {
     table[h] = kept
     sorted[kept * 3] = lo; sorted[kept * 3 + 1] = mid; sorted[kept * 3 + 2] = hi
     out[kept * 3] = a; out[kept * 3 + 1] = b; out[kept * 3 + 2] = c
+    from[kept] = origin[t]
     kept++
   }
-  return out.slice(0, kept * 3)
+  return { indices: out.slice(0, kept * 3), origin: from.slice(0, kept) }
 }
 
 /** A flap this small, in triangles of one of its sides, is taken away whole. */
@@ -103,7 +109,8 @@ const FLAP = 4
 /** Takes away the small flaps that are folded flat: two triangles back to back on the same three vertices, as quads
  *  that share two of their sides leave them. Keeping one of the two would open a hole there. Where a whole part of the
  *  model is doubled so, or a large piece of one, nothing is done: dropCollapsed keeps one side of it. */
-function dropFlaps(indices: Uint32Array, vertexCount: number): Uint32Array {
+function dropFlaps(faces: Faces, vertexCount: number): Faces {
+  const { indices, origin } = faces
   const n = indices.length / 3, first = new Map<string, number>(), twin = new Int32Array(n).fill(-1)
   let any = false
   for (let t = 0; t < n; t++) {
@@ -114,7 +121,7 @@ function dropFlaps(indices: Uint32Array, vertexCount: number): Uint32Array {
     const back = first.get(`${low},${y},${x}`)
     if (back !== undefined && twin[back] < 0) { twin[t] = back; twin[back] = t; any = true } else first.set(`${low},${x},${y}`, t)
   }
-  if (!any) return indices
+  if (!any) return faces
   const edges = buildEdges(indices, vertexCount), at = new Map<number, number[]>()
   for (let t = 0; t < n; t++) if (twin[t] >= 0) for (let k = 0; k < 3; k++) {
     const e = edges.ofTriangle[t * 3 + k], l = at.get(e)
@@ -137,13 +144,13 @@ function dropFlaps(indices: Uint32Array, vertexCount: number): Uint32Array {
   }
   const out: number[] = []
   for (let t = 0; t < n; t++) if (!drop[t]) out.push(indices[t * 3], indices[t * 3 + 1], indices[t * 3 + 2])
-  return Uint32Array.from(out)
+  return { indices: Uint32Array.from(out), origin: origin.filter((_, t) => !drop[t]) }
 }
 
 /** Takes apart the edges that four or more triangles share, where as many run along them one way as the other: two
  *  sheets that touch there. Each pair of triangles but the first gets a vertex of its own in the middle of the edge, so
  *  that the sheets no longer have it in common. The surface stays exactly where it is. */
-function partSheets(positions: Float32Array, indices: Uint32Array): { positions: Float32Array; indices: Uint32Array } {
+function partSheets(positions: Float32Array, { indices, origin }: Faces): Faces & { positions: Float32Array } {
   for (let round = 0; round < 20; round++) {
     const edges = buildEdges(indices, positions.length / 3), n = indices.length / 3, at = new Map<number, number[]>()
     for (let h = 0; h < indices.length; h++) {
@@ -152,7 +159,7 @@ function partSheets(positions: Float32Array, indices: Uint32Array): { positions:
       const l = at.get(e)
       if (l) l.push(h); else at.set(e, [h])
     }
-    const touched = new Uint8Array(n), added: number[] = [], more: number[] = []
+    const touched = new Uint8Array(n), added: number[] = [], more: number[] = [], from2: number[] = []
     let made = positions.length / 3
     const out = indices.slice()
     for (const [e, corners] of at) {
@@ -189,15 +196,18 @@ function partSheets(positions: Float32Array, indices: Uint32Array): { positions:
           const from = indices[h], to = indices[h % 3 === 2 ? h - 2 : h + 1], c = third(h), o = h - (h % 3)
           out[o] = from; out[o + 1] = v; out[o + 2] = c
           more.push(v, to, c)
+          from2.push(origin[(h / 3) | 0])
         }
       }
     }
     if (added.length === 0) break
     const p2 = new Float32Array(positions.length + added.length), i2 = new Uint32Array(out.length + more.length)
     p2.set(positions); p2.set(added, positions.length); i2.set(out); i2.set(more, out.length)
-    positions = p2; indices = i2
+    const o2 = new Uint32Array(origin.length + from2.length)
+    o2.set(origin); o2.set(from2, origin.length)
+    positions = p2; indices = i2; origin = o2
   }
-  return { positions, indices }
+  return { positions, indices, origin }
 }
 
 /** For a triangle lower than `tolerance`: the corner that lies on the opposite side. -1 for a good triangle. */
@@ -217,18 +227,18 @@ function flatCorner(positions: Float32Array, a: number, b: number, c: number, to
 
 /** Removes flat triangles. Simply dropping one would tear the mesh open along it, so its long side is flipped into
  *  the neighbour there; only where that is not possible is it dropped. */
-function removeFlat(positions: Float32Array, indices: Uint32Array, tolerance: number): Uint32Array {
+function removeFlat(positions: Float32Array, faces: Faces, tolerance: number): Faces {
   const vertexCount = positions.length / 3
   for (let round = 0; ; round++) {
-    const flat: number[] = []
+    const { indices } = faces, flat: number[] = []
     for (let t = 0; t < indices.length; t += 3) {
       const k = flatCorner(positions, indices[t], indices[t + 1], indices[t + 2], tolerance)
       if (k >= 0) flat.push(t / 3, k)
     }
-    if (flat.length === 0) return indices
+    if (flat.length === 0) return faces
     const drop = new Uint8Array(indices.length / 3), touched = new Uint8Array(indices.length / 3)
     const edges = round < 10 ? buildEdges(indices, vertexCount) : null
-    const out = indices.slice()
+    const out = indices.slice(), origin = faces.origin.slice()
     let waiting = false
     for (let i = 0; i < flat.length; i += 2) {
       const t = flat[i], k = flat[i + 1]
@@ -243,15 +253,17 @@ function removeFlat(positions: Float32Array, indices: Uint32Array, tolerance: nu
       if (d === apex) { drop[t] = 1; continue }
       out[o * 3] = x; out[o * 3 + 1] = apex; out[o * 3 + 2] = d
       out[t * 3] = apex; out[t * 3 + 1] = y; out[t * 3 + 2] = d
+      origin[t] = origin[o]
     }
     let w = 0
     for (let t = 0; t < drop.length; t++) {
       if (drop[t]) continue
       out[w] = out[t * 3]; out[w + 1] = out[t * 3 + 1]; out[w + 2] = out[t * 3 + 2]
+      origin[w / 3] = origin[t]
       w += 3
     }
-    indices = dropCollapsed(out.slice(0, w))
-    if (!edges && !waiting) return indices
+    faces = dropCollapsed({ indices: out.slice(0, w), origin })
+    if (!edges && !waiting) return faces
   }
 }
 
@@ -324,11 +336,12 @@ export function cleanMesh(positions: Float32Array, input: Uint32Array, weldToler
   for (let v = 0; v < vertexCount; v++) {
     good[v] = Number.isFinite(positions[v * 3] + positions[v * 3 + 1] + positions[v * 3 + 2]) ? 1 : 0
   }
-  let indices: Uint32Array = new Uint32Array(triangleCount * 3), w = 0
+  let indices: Uint32Array = new Uint32Array(triangleCount * 3), origin: Uint32Array = new Uint32Array(triangleCount), w = 0
   const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity]
   for (let t = 0; t < triangleCount; t++) {
     const a = input[t * 3], b = input[t * 3 + 1], c = input[t * 3 + 2]
     if (!good[a] || !good[b] || !good[c]) continue      // an index out of range gives undefined, which is dropped too
+    origin[w / 3] = t
     indices[w++] = a; indices[w++] = b; indices[w++] = c
     used[a] = used[b] = used[c] = 1
   }
@@ -351,12 +364,12 @@ export function cleanMesh(positions: Float32Array, input: Uint32Array, weldToler
   let welded = 0
   for (let v = 0; v < vertexCount; v++) if (target[v] !== v) welded++
   for (let i = 0; i < w; i++) indices[i] = target[indices[i]]
-  indices = removeFlat(positions, dropCollapsed(dropFlaps(indices, vertexCount)), tolerance)
+  ;({ indices, origin } = removeFlat(positions, dropCollapsed(dropFlaps({ indices, origin }, vertexCount)), tolerance))
   if (indices.length === 0) throw new Error('The model has no usable triangles')
   const dropped = triangleCount - indices.length / 3
   let nonManifoldEdges = 0
   for (const uses of buildEdges(indices, vertexCount).uses) if (uses > 2) nonManifoldEdges++
-  if (nonManifoldEdges > 0) ({ positions, indices } = partSheets(positions, indices))
+  if (nonManifoldEdges > 0) ({ positions, indices, origin } = partSheets(positions, { indices, origin }))
   vertexCount = positions.length / 3
 
   // Only the vertices still in use, in their old order.
@@ -376,5 +389,5 @@ export function cleanMesh(positions: Float32Array, input: Uint32Array, weldToler
   const { flipped, insideOut } = orient(out, indices, edges)
   if (flipped > 0 || insideOut) edges = buildEdges(indices, kept)
   const report = { welded, dropped, flipped, insideOut, nonManifoldEdges }
-  return { positions: out, indices, edges, report }
+  return { positions: out, indices, edges, origin, report }
 }

@@ -4,6 +4,9 @@
 // D is the diagonal of the model's bounding box. A candidate is a vertex the cloud may start on: every vertex of the
 // model and, with fillGaps on, every vertex filled into a long gap.
 
+import type { Farm } from './bake/bake'
+import type { Baked, BakeSettings, Material, Picture, Skin } from './bake/types'
+
 export type Vec3 = [number, number, number]
 
 export interface Params {
@@ -13,7 +16,8 @@ export interface Params {
   relaxPasses: number        // passes of Relax over the whole film once the simulation is complete. Default 4; UI range 0 to 100
 }
 
-export interface SourceInput { name: string; positions: Float32Array; indices: Uint32Array }
+/** `skin`: what the file has for its triangles besides their places; for baking only. */
+export interface SourceInput { name: string; positions: Float32Array; indices: Uint32Array; skin?: Skin }
 
 export interface SourceInfo {
   name: string
@@ -120,6 +124,15 @@ export interface Session {
   history(step: -1 | 1): Brushed
   /** The fluid of the last run, and the mesh if it has been rebuilt since. */
   current(): { fluid: Snapshot; mesh: Snapshot | null; stats: Stats } | null
+  /** What the model is painted with. A picture goes to its place in the list; those sent before stay. */
+  setPaint(materials: Material[], pictures: { at: number; picture: Picture }[]): void
+  /** Unwraps the rebuilt mesh and bakes onto it what the original has. `farm` traces the rows of the texture; without
+   *  one this thread does. Throws when there is no mesh, and when it is cancelled. */
+  bake(settings: BakeSettings, options?: {
+    farm?: Farm; onProgress?: (stage: string, fraction: number) => void; signal?: { cancelled: boolean }
+  }): Promise<Baked>
+  /** The maps of the last bake and the mesh with its texture layout, as files in one ZIP. */
+  bakeFiles(): Promise<Uint8Array<ArrayBuffer>>
   /** The rebuilt mesh as OBJ; before it is rebuilt, the spheres as points. */
   exportObj(): string
   dispose(): void

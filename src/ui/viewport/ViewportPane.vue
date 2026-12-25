@@ -53,6 +53,8 @@ watch(brushing, on => viewport.value?.setBrushing(on))
 watch(() => store.sourceMesh, () => viewport.value?.setSource(store.sourceMesh, store.source))
 watch(() => store.fluid, () => viewport.value?.setFluid(store.fluid))
 watch(() => store.mesh, () => viewport.value?.setMesh(store.mesh))
+watch(() => store.baked, () => viewport.value?.setBaked(store.baked))
+watch(() => store.look, () => viewport.value?.setLook(store.look))
 watch(view.settings, () => viewport.value?.setView(view.settings))
 
 onMounted(() => {
@@ -69,6 +71,8 @@ onMounted(() => {
   vp.setSource(store.sourceMesh, store.source)
   vp.setFluid(store.fluid)
   vp.setMesh(store.mesh)
+  vp.setBaked(store.baked)
+  vp.setLook(store.look)
   vp.setBrushing(brushing.value)
   detachBrush = attachBrush(host.value, vp, store, brush)
 })
@@ -79,17 +83,19 @@ onBeforeUnmount(() => {
   viewport.value = null
 })
 
-const busy = computed(() => store.status === 'running' || store.status === 'loading' || store.status === 'rebuilding')
+const busy = computed(() => store.status === 'running' || store.status === 'loading' || store.status === 'rebuilding' || store.status === 'baking')
 const statusText = computed(() => {
   switch (store.status) {
     case 'empty': return 'No model'
     case 'loading': return `Loading: ${store.progress.stage}`
     case 'running': return store.progress.stage || 'Running'
     case 'rebuilding': return 'Rebuilding the Model'
+    case 'baking': return store.progress.stage || 'Baking'
     case 'error': return 'Error'
     case 'done':
       if (!store.stats) return 'Ready'
       if (store.stats.stopped === 'cancelled') return 'Cancelled'
+      if (store.baked) return 'Baked'
       return store.mesh ? 'Rebuilt' : 'Fluid at rest: ready to rebuild'
   }
   return ''

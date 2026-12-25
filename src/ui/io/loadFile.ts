@@ -3,20 +3,25 @@ import { Group, LoadingManager, Mesh } from 'three'
 import type { BufferGeometry, Object3D } from 'three'
 import type { SourceInput } from '../../engine/types'
 import { mergeMeshes } from './mergeMeshes'
+import { addPictures, isPicture, missingPicture, pictureNamed, readPaint, type PaintPlan } from './paint'
 
 export const MODEL_EXTENSIONS = ['obj', 'stl', 'ply', 'glb', 'gltf', 'fbx'] as const
 type Extension = (typeof MODEL_EXTENSIONS)[number]
 
-const BLANK_IMAGE = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw=='
+/** A model, and what it is painted with. */
+export interface LoadedModel extends SourceInput { paint?: PaintPlan }
+
+/** ms to wait for the pictures of a model. */
+const PATIENCE = 30_000
 
 function extensionOf(name: string): Extension | null {
   const extension = name.toLowerCase().split('.').pop() ?? ''
   return MODEL_EXTENSIONS.find(known => known === extension) ?? null
 }
 
-/** The first model among `files`; the others can be parts of it, such as the .bin of a .gltf. Throws an Error with a
- *  message for the user. */
-export async function loadModelFiles(files: readonly File[]): Promise<SourceInput> {
+/** The first model among `files`; the others can be parts of it, such as the .bin of a .gltf, the .mtl of an .obj, or
+ *  its pictures. Throws an Error with a message for the user. */
+export async function loadModelFiles(files: readonly File[]): Promise<LoadedModel> {
   const file = files.find(f => extensionOf(f.name))
   const extension = file && extensionOf(file.name)
   if (!file || !extension) {
@@ -25,26 +30,46 @@ export async function loadModelFiles(files: readonly File[]): Promise<SourceInpu
   }
 
   const urls: string[] = []
-  const missing: string[] = []
+  const missing: string[] = [], lost: string[] = [], used = new Set<File>()
   const manager = new LoadingManager()
+  // The pictures go on loading after the model is there.
+  let loading = false, loaded = (): void => undefined
+  const pictures = (): Promise<void> => new Promise(resolve => {
+    if (!loading) { resolve(); return }
+    loaded = resolve
+    setTimeout(resolve, PATIENCE)
+  })
+  manager.onStart = () => { loading = true }
+  manager.onLoad = () => { loading = false; loaded() }
   manager.setURLModifier(url => {
     if (/^(data|blob):/.test(url)) return url
     const name = decodeURIComponent(url).split(/[\\/]/).pop() ?? ''
-    const part = files.find(f => f.name === name)
+    const part = files.find(f => f.name === name) ?? pictureNamed(files, name)
     if (part) {
+      used.add(part)
       const partUrl = URL.createObjectURL(part)
       urls.push(partUrl)
       return partUrl
     }
-    // Pictures do not matter here, and nothing is fetched from elsewhere.
+    // Nothing is fetched from elsewhere.
     if (/\.(bin|glb|buffer)$/i.test(name)) { missing.push(name); return 'data:application/octet-stream;base64,' }
-    return BLANK_IMAGE
+    if (!lost.includes(name)) lost.push(name)
+    return missingPicture(lost.indexOf(name))
   })
 
-  let root: Object3D
   try {
-    root = await parse(extension, await file.arrayBuffer(), manager)
+    const root = await parse(extension, await file.arrayBuffer(), manager, files), mesh = mergeMeshes(root)
+    if (!mesh) throw new NoMesh(`"${file.name}" holds no mesh: there is not a single triangle in it.`)
+    const { positions, indices, skin, materials } = mesh
+    await pictures()
+    const paint = readPaint(materials, lost, extension === 'fbx'), rest = files.filter(f => isPicture(f) && !used.has(f))
+    if (rest.length > 0 && skin.uvs) {
+      const { plan } = await addPictures(paint, rest)
+      return { name: file.name, positions, indices, skin, paint: { ...plan, fresh: [...paint.fresh, ...plan.fresh] } }
+    }
+    return { name: file.name, positions, indices, skin, paint }
   } catch (error) {
+    if (error instanceof NoMesh) throw error
     if (missing.length > 0) {
       throw new Error(`"${file.name}" needs the file "${missing[0]}". Drop both together.`)
     }
@@ -53,21 +78,36 @@ export async function loadModelFiles(files: readonly File[]): Promise<SourceInpu
   } finally {
     for (const url of urls) URL.revokeObjectURL(url)
   }
-  const mesh = mergeMeshes(root)
-  if (!mesh) throw new Error(`"${file.name}" holds no mesh: there is not a single triangle in it.`)
-  return { name: file.name, ...mesh }
 }
 
+class NoMesh extends Error {}
+
 /** The loaders are fetched when they are first needed. */
-async function parse(extension: Extension, data: ArrayBuffer, manager: LoadingManager): Promise<Object3D> {
+async function parse(extension: Extension, data: ArrayBuffer, manager: LoadingManager, files: readonly File[]): Promise<Object3D> {
+  if (files.some(f => /\.tga$/i.test(f.name))) {
+    const { TGALoader } = await import('three/examples/jsm/loaders/TGALoader.js')
+    manager.addHandler(/\.tga$/i, new TGALoader(manager))
+  }
   switch (extension) {
     case 'obj': {
       const { OBJLoader } = await import('three/examples/jsm/loaders/OBJLoader.js')
-      return new OBJLoader(manager).parse(new TextDecoder().decode(data))
+      const text = new TextDecoder().decode(data), loader = new OBJLoader(manager), library = files.find(f => /\.mtl$/i.test(f.name))
+      if (library) {
+        const { MTLLoader } = await import('three/examples/jsm/loaders/MTLLoader.js')
+        const materials = new MTLLoader(manager).parse(await library.text(), '')
+        materials.preload()
+        loader.setMaterials(materials)
+      }
+      const root = loader.parse(text)
+      // Without normals in the file the loader makes flat ones: the engine makes better ones.
+      if (!/^vn\s/m.test(text)) root.traverse(object => { if (object instanceof Mesh) (object.geometry as BufferGeometry).deleteAttribute('normal') })
+      return root
     }
     case 'stl': {
       const { STLLoader } = await import('three/examples/jsm/loaders/STLLoader.js')
-      return new Mesh(new STLLoader(manager).parse(data))
+      const geometry: BufferGeometry = new STLLoader(manager).parse(data)
+      geometry.deleteAttribute('normal')                   // an STL has one per facet only
+      return new Mesh(geometry)
     }
     case 'ply': {
       const { PLYLoader } = await import('three/examples/jsm/loaders/PLYLoader.js')
