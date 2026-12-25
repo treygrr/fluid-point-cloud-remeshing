@@ -7,15 +7,23 @@ document of that method: it is in that branch.
 
 ## 1. What the app does
 
-1. **Import.** Open…, drop a file, or Samples. OBJ, STL, PLY, GLB, GLTF, FBX. For an opened file the page asks whether
-   symmetry is wanted, and looks for a face: section 7.
-2. **Density.** The share of the model's vertices that become spheres (0.1 to 100 percent, 30 at the start). With Fill
-   Long Gaps on, long edges and long faces first get vertices of their own, so that a long flat face has spheres too.
-3. **Simulate.** The squares are planned for the whole model first. Then the spheres, which start on vertices of the
-   model, flow into the planned places and are connected into a film.
-4. **Rebuild Mesh.** The film becomes a mesh of quads only, with the surface of the model.
-5. **Bake Maps.** The normals, distance, occlusion and textures of the original on the rebuilt mesh: section 6.
-6. **Export OBJ.** The rebuilt mesh; before it is rebuilt, the spheres as points.
+Five steps, one after the other (`src/ui/steps.ts`). Each has its own settings and one button that leads on.
+
+1. **Open.** Open a Model…, drop a file, or a sample. OBJ, STL, PLY, GLB, GLTF, FBX. For an opened file the page asks
+   whether symmetry is wanted: section 7.
+2. **Fluid.** The density is the share of the model's vertices that become spheres (0.1 to 100 percent, 30 at the start).
+   With Fill Long Gaps on, long edges and long faces first get vertices of their own, so that a long flat face has
+   spheres too. Simulate plans the squares for the whole model; then the spheres, which start on vertices of the model, flow
+   into the planned places and are connected into a film. At rest they can be moved with the brushes: section 5.
+3. **Face Topology.** A face is looked for. If there is one, loops are laid around its eyes, nose, mouth and ears; if not,
+   the page asks whether to lay some by hand. Apply Loops simulates again along them, and makes the strokes again.
+4. **Mesh.** The film becomes a mesh of quads only, with the surface of the model. Export OBJ.
+5. **Bake.** The normals, distance, occlusion and textures of the original on the new mesh: section 6.
+
+Going back to a step takes away what the later ones made (`store.enter`), and a dialog says first what that is
+(`store.goTo`). The fluid from before the loops is kept in the engine (`Session.setAside`, `bringBack`), so going back from the
+face to the fluid gives those very spheres and their strokes. Strokes are kept as the events of the pointer, and
+`Session.replay` makes them again on a new fluid: they land where they were made, on other spheres.
 
 ## 2. The fluid
 
@@ -86,13 +94,13 @@ If the squares do not close somewhere, the knots are put into the model's own su
 triangles are paired into quads, the squares first (`join.ts`, `triangulate.ts`, `pair.ts`). That cannot change the
 surface, but it costs regular vertices, and it is done for the whole model.
 
-The result is quads only. Results reports how much of it is the film as it was: Anchors bonded, Squares kept, Regular.
+The result is quads only. The info of the Retopologized view reports how much of it is the film as it was: Anchors bonded, Squares kept, Regular.
 
 ## 4. What the spheres are connected to
 
 The viewport draws a bar between two spheres that are connected (Show, Connections), and a sphere with a side that
 has nothing on it is pink. These are the connections of the film itself (`linksOf` in `bonds.ts`), not something
-found afterwards. Results says how many spheres are fully connected. Under a brush the connections stay as they are
+found afterwards. The info of the Fluid view says how many spheres are fully connected. Under a brush the connections stay as they are
 and the bars go with the spheres.
 
 The rebuilt mesh is the grid of their squares. Its irregular vertices are the few that the directions of the plan turn
@@ -112,8 +120,8 @@ is rebuilt from the fluid as it is.
 - Size (`[` and `]`) is on the screen, in pixels; Strength is the part of the way the spheres go.
 - Every stroke can be taken back and done again (Ctrl/Cmd+Z, with Shift to redo), 30 strokes deep.
 - Next to the fluid, with Alt, and with the other buttons the pointer turns the view as always. Esc puts the brush down.
-- A mesh that was rebuilt before a stroke is rebuilt again by itself after it. Choosing a brush brings up the Fluid view
-  if it is not shown. With symmetry a stroke acts on both sides.
+- The brushes are there in the steps Fluid and Face Topology. Choosing one brings up the Fluid view. With symmetry a stroke
+  acts on both sides.
 
 The page finds the sphere under the pointer itself (`viewport/picking.ts`: ray against the spheres), and sends the
 engine the strokes (`Session.brush`, `Session.history`).
@@ -135,8 +143,8 @@ engine the strokes (`Session.brush`, `Session.history`).
 Several workers trace at once (`src/worker/farm.ts`). They share one copy of the model when the page is served with the
 two Cross-Origin headers in `vite.config.ts` and `deploy/nginx.conf`; without them each gets its own copy.
 
-The viewport draws the original with its textures (`viewport/painted.ts`; Show, Textures). A file may only name its
-pictures: a note says so, the Bake tab lists them, and they can be added there or dropped on the window. Pictures packed
+The viewport draws the original with its textures (`viewport/painted.ts`). A file may only name its
+pictures: a note says so, the steps Open and Bake list them, and they can be added there or dropped on the window. Pictures packed
 into a binary FBX are found by their first bytes (`io/fbxPictures.ts`), for three.js drops those whose name has no
 ending. A picture named ORM is occlusion, roughness and metalness in one: the last two are used. A bake belongs to one mesh: when that changes, the maps are gone.
 
@@ -147,7 +155,7 @@ texels that overlap. Where two parts of the original nearly touch, such as under
 
 **Symmetry** (`src/engine/symmetry.ts`). The model is cut at a plane and one half is kept and planned. The cut is an open
 border, which the plan holds as a hard line, so there is an edge loop down the middle. The fluid and the mesh are then
-mirrored, corner for corner. The plane is guessed from the model (`findMirrors`: how far each axis is from mirroring
+mirrored, corner for corner. It is part of the step Open. The plane is guessed from the model (`findMirrors`: how far each axis is from mirroring
 it), and can be chosen in Settings, with the side that is kept. The bake reads the kept half and its image.
 
 **The face** (`src/ui/face/`). Pictures of the model are taken from several sides, and MediaPipe's Face Landmarker looks for a
@@ -155,22 +163,22 @@ face in them, in a worker of its own (`src/worker/face.worker.ts`). It runs in t
 library would report its use to a server of Google: the worker lets no request leave the page's own origin.
 From the landmarks come the loops of the nose and the mouth. An eye is the eyeball as the geometry has it, for the
 landmarks are off on large drawn eyes. Ears have no landmarks: an ear is what stands out in a picture of the side of the
-head, and both have to be found. The dots of the loops can be dragged (Adjust Loops).
+head, and both have to be found. The dots of the loops can be dragged.
 
 **In the plan** (`src/engine/remesh/loops.ts`, `plan.ts`). A loop is a row of squares on either side of a line: directions
 follow it and it is a whole number of sides long. Hard edges beside a loop make way for it. A few ways and sizes are
 tried, and the plan with the fewest flaws is kept. If flaws are left, the plan is made once more without the kind of
-loop that matters least (Results, Face Loops, says how many are left).
+loop that matters least (the info of the Fluid view says how many are left, and the Overview when some are missing).
 
 Limits: tried on one stylised head only. On that head, without symmetry, at 2% the loops of the nose and the ears are left out.
 
 ## 8. The views (`src/ui/viewport/`)
 
-Base, Fluid, Retopologized and Baked are tabs over the viewport (keys 1 to 4; 5 or All Four shows all of them). A press shows
-one alone. A tab dragged onto the middle of a pane takes its place, and near a side it splits the pane (`dock.ts`,
-`layout.ts`). There is one scene and one camera: each pane draws its own layers into its part of the canvas
-(`Viewport.arrange`), and turning one turns all. Where one view is shown, it follows the work: Base when a model is opened,
-Fluid when it is simulated, Retopologized when it is rebuilt, Baked when it is baked.
+Base, Fluid, Retopologized and Baked are tabs over the viewport (keys 1 to 4), one at a time. They only change what is looked
+at. Each step brings up its own (a dot marks it), and so does what is made in it. There is one scene and one camera, so
+all views look from the same place; `Viewport.arrange` says what is drawn in which. The eye next to the tabs has the switches of
+the view that is shown, the info button its figures (`panels/results.ts`). What belongs to no view is in the Overview: the file, the
+triangles before and the quads after, times, what is worth another look, and the keys.
 
 ## 9. Code
 
