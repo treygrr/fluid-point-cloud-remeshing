@@ -141,7 +141,7 @@ engine the strokes (`Session.brush`, `Session.history`).
   16 bits), and a text with the scale of the distance.
 
 Several workers trace at once (`src/worker/farm.ts`). They share one copy of the model when the page is served with the
-two Cross-Origin headers in `vite.config.ts` and `deploy/nginx.conf`; without them each gets its own copy.
+two Cross-Origin headers (`vite.config.ts`; on GitHub Pages `public/sw.js` puts them on); without them each gets its own copy.
 
 The viewport draws the original with its textures (`viewport/painted.ts`). A file may only name its
 pictures: a note says so, the steps Open and Bake list them, and they can be added there or dropped on the window. Pictures packed
