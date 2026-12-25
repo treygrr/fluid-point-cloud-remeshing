@@ -237,7 +237,7 @@ export const useAppStore = defineStore('app', () => {
   async function addPictures(files: readonly File[]): Promise<void> {
     if (!paint.value || !source.value) throw new Error('Load a model first.')
     if (!hasTexturePlaces.value) throw new Error('This model has no texture coordinates (UVs), so a picture has no place on it.')
-    const model = source.value, { plan, left } = await placePictures(paint.value, files)
+    const model = source.value, { plan, left } = await placePictures(paint.value, files, true)
     if (source.value !== model) return
     await client.setPaint(plan.materials, plan.fresh)
     paint.value = markRaw({ ...plan, fresh: [] })

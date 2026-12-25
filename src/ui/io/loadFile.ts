@@ -1,5 +1,5 @@
 // Reads a dropped or picked model file in the page: OBJ, STL, PLY, GLB, GLTF and FBX.
-import { Group, LoadingManager, Mesh } from 'three'
+import { BufferAttribute, Color, ColorManagement, Group, LoadingManager, Mesh, SRGBColorSpace } from 'three'
 import type { BufferGeometry, Object3D } from 'three'
 import type { SourceInput } from '../../engine/types'
 import { mergeMeshes } from './mergeMeshes'
@@ -64,7 +64,7 @@ export async function loadModelFiles(files: readonly File[]): Promise<LoadedMode
     await pictures()
     const paint = readPaint(materials, lost, extension === 'fbx'), rest = files.filter(f => isPicture(f) && !used.has(f))
     if (rest.length > 0 && skin.uvs) {
-      const { plan } = await addPictures(paint, rest)
+      const { plan } = await addPictures(paint, rest, false)
       return { name: file.name, positions, indices, skin, paint: { ...plan, fresh: [...paint.fresh, ...plan.fresh] } }
     }
     return { name: file.name, positions, indices, skin, paint }
@@ -111,7 +111,18 @@ async function parse(extension: Extension, data: ArrayBuffer, manager: LoadingMa
     }
     case 'ply': {
       const { PLYLoader } = await import('three/examples/jsm/loaders/PLYLoader.js')
-      const geometry: BufferGeometry = new PLYLoader(manager).parse(data)
+      // The loader makes the colours linear and then rounds them to 8 bits again, which turns dark ones black. So it gets
+      // to leave them as they are, and they are made linear here.
+      const managed = ColorManagement.enabled
+      let geometry: BufferGeometry
+      ColorManagement.enabled = false
+      try { geometry = new PLYLoader(manager).parse(data) } finally { ColorManagement.enabled = managed }
+      const painted = geometry.getAttribute('color')
+      if (painted) {
+        const linear = new Float32Array(painted.count * 3), c = new Color()
+        for (let i = 0; i < painted.count; i++) c.setRGB(painted.getX(i), painted.getY(i), painted.getZ(i), SRGBColorSpace).toArray(linear, i * 3)
+        geometry.setAttribute('color', new BufferAttribute(linear, 3))
+      }
       return geometry.getIndex() ? new Mesh(geometry) : new Group()      // without faces it is a cloud of points
     }
     case 'glb':

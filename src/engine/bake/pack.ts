@@ -9,7 +9,9 @@ export const PK = {
   GRID_FINE: 1024, FINE: 220,
   /** With more than FINE charts, one looks for its place only from this many cells under the last one on; every
    *  EVERY-th looks everywhere. */
-  BACK: 40, EVERY: 12,
+  BACK: 60, EVERY: 3,
+  /** How much of the square the charts are expected to fill, with their margins. */
+  FILL: 0.82,
 }
 
 export interface Piece {
@@ -87,14 +89,23 @@ function maskOf(uv: Float64Array, corners: Int32Array, scale: number, margin: nu
   return { width, height, words, bits, row, from, run }
 }
 
+/** Keeps the bits of `to` that `from` has too, `by` places further on. */
+function slide(from: Uint32Array, by: number, to: Uint32Array): void {
+  const skip = by >> 5, s = by & 31, words = to.length
+  for (let k = 0; k < words; k++) {
+    const a = k + skip < words ? from[k + skip] : 0, b = k + skip + 1 < words ? from[k + skip + 1] : 0
+    to[k] &= s ? (a >>> s) | (b << (32 - s)) : a
+  }
+}
+
 /** Tries to place all at this scale. Null when one finds no place. */
 function place(pieces: Piece[][], scale: number, grid: number, margin: number): { turn: number; x: number; y: number }[] | null {
   const words = (grid >> 5) + 1, taken = new Uint32Array(words * grid), free = new Int32Array(grid).fill(grid)
-  const out: { turn: number; x: number; y: number }[] = [], open = new Uint32Array(words + 1), many = pieces.length > PK.FINE
+  const out: { turn: number; x: number; y: number }[] = [], open = new Uint32Array(words), ways = new Uint32Array(words), many = pieces.length > PK.FINE
   let last = 0
   for (const turns of pieces) {
     let best: { mask: Mask; turn: number; x: number; y: number } | null = null
-    const from = many && out.length % PK.EVERY !== 0 ? Math.max(0, last - PK.BACK) : 0
+    const everywhere = !many || out.length % PK.EVERY === 0, from = everywhere ? 0 : Math.max(0, last - PK.BACK)
     for (let t = 0; t < (many ? 2 : 4); t++) {
       const mask = maskOf(turns[t].uv, turns[t].corners, scale, margin), { width, height, bits, words: w } = mask
       if (width > grid || height > grid) continue
@@ -106,16 +117,15 @@ function place(pieces: Piece[][], scale: number, grid: number, margin: number): 
         const line = (y + mask.row) * words
         for (let k = 0; k < words; k++) open[k] = ~taken[line + k]
         for (let length = 1; length < mask.run;) {
-          const s = Math.min(length, mask.run - length), skip = s >> 5, by = s & 31
-          for (let k = 0; k < words; k++) {
-            const a = k + skip < words ? open[k + skip] : 0, b = k + skip + 1 < words ? open[k + skip + 1] : 0
-            open[k] &= by ? (a >>> by) | (b << (32 - by)) : a
-          }
+          const s = Math.min(length, mask.run - length)
+          slide(open, s, open)
           length += s
         }
+        ways.fill(0xffffffff)
+        slide(open, mask.from, ways)
         next: for (let x = 0; x <= grid - width; x++) {
-          const bit = x + mask.from, ahead = open[bit >> 5] >>> (bit & 31)
-          if (ahead === 0) { x += 31 - (bit & 31); continue }
+          const ahead = ways[x >> 5] >>> (x & 31)
+          if (ahead === 0) { x += 31 - (x & 31); continue }
           if ((ahead & 1) === 0) { x += Math.clz32(ahead & -ahead) ^ 31; if (x > grid - width) break }
           const shift = x & 31, at = x >> 5
           for (let r = 0; r < height; r++) {
@@ -133,7 +143,7 @@ function place(pieces: Piece[][], scale: number, grid: number, margin: number): 
     }
     if (!best) return null
     const { mask, x, y } = best, shift = x & 31, at = x >> 5
-    if (from > 0 || !many || out.length === 0) last = y
+    if (!everywhere || out.length === 0) last = y
     for (let r = 0; r < mask.height; r++) {
       const o = (y + r) * words + at
       for (let k = 0; k < mask.words; k++) {
@@ -157,7 +167,7 @@ function place(pieces: Piece[][], scale: number, grid: number, margin: number): 
  *  Returns the scale: how much of the side one model unit is. */
 export function pack(pieces: Piece[], margin: number): number {
   const grid = pieces.length > PK.FINE ? PK.GRID_FINE : PK.GRID, cells = Math.max(1, Math.ceil((margin * grid) / 2))
-  let area = 0, sides = 0
+  let area = 0
   const sizes = pieces.map(piece => {
     align(piece)
     let a = 0, w = 0, h = 0
@@ -167,7 +177,7 @@ export function pack(pieces: Piece[], margin: number): number {
       a += ((uv[q] - uv[p]) * (uv[r + 1] - uv[p + 1]) - (uv[q + 1] - uv[p + 1]) * (uv[r] - uv[p])) / 2
     }
     for (let k = 0; k < uv.length; k += 2) { w = Math.max(w, uv[k]); h = Math.max(h, uv[k + 1]) }
-    area += a; sides += w + h
+    area += a
     return Math.max(w, h)
   })
   const order = pieces.map((_, i) => i).sort((a, b) => sizes[b] - sizes[a])
@@ -177,14 +187,18 @@ export function pack(pieces: Piece[], margin: number): number {
     return { uv, corners: pieces[i].corners }
   }))
   let low = 0, high = Infinity, found: ReturnType<typeof place> = null
-  // The first guess: the charts with their margins fill this much of the square.
-  const strip = 2 * cells * sides, room = 0.72 * grid * grid - 4 * cells * cells * pieces.length
-  let scale = room > 0 ? (Math.sqrt(strip * strip + 4 * area * room) - strip) / (2 * area) : (0.1 * grid) / Math.sqrt(area)
+  // The first guess: the scale at which the charts with their margins take up FILL of the cells.
+  let scale = (0.7 * grid) / Math.sqrt(area)
+  for (let round = 0; round < 5; round++) {
+    let taken = 0
+    for (const [{ uv, corners }] of turned) for (let word of maskOf(uv, corners, scale, cells).bits) for (; word !== 0; word &= word - 1) taken++
+    scale *= Math.sqrt((PK.FILL * grid * grid) / taken)
+  }
   for (let step = 0; step < 40; step++) {
     const at = place(turned, scale, grid, cells)
     if (at) { found = at; low = scale } else high = scale
     if (low > 0 && high / low < (grid === PK.GRID ? 1.012 : 1.04)) break
-    scale = high === Infinity ? low * 1.06 : low === 0 ? high * 0.92 : Math.sqrt(low * high)
+    scale = high === Infinity ? low * 1.05 : low === 0 ? high * 0.95 : Math.sqrt(low * high)
   }
   if (!found) throw new Error('The mesh could not be unwrapped: it has too many separate pieces for one texture.')
   order.forEach((i, k) => {

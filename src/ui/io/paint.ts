@@ -115,14 +115,18 @@ const WORDS: [PictureKind, RegExp][] = [
   ['normal', /normal|nrm|nor(?![a-z])|_n$/], ['roughness', /rough|_r$/], ['metalness', /metal|_m$/], ['emissive', /emis|glow/],
   ['color', /colou?r|albedo|diff|base|_[acd]$/],
 ]
+/** Maps that a material has no use for here: they are baked anew, or are something else than what these five say. */
+const OTHER = /occlu|(^|[^a-z])ao([^a-z]|$)|height|displ|distance|depth|bump|mask|specular|gloss|opacity|alpha|packed|orm([^a-z]|$)/
 const kindOf = (name: string): PictureKind | null => WORDS.find(([, words]) => words.test(stem(name)))?.[0] ?? null
 
 /** Puts pictures where they belong: to the missing one of their name, else to the missing one of their kind, else to
- *  the materials that have none of that kind. Returns the plan with them, and the names that found no place. */
-export async function addPictures(plan: PaintPlan, files: readonly File[]): Promise<{ plan: PaintPlan; left: string[] }> {
+ *  the materials that have none of that kind; and with `replace` in the place of the only one of that kind. Returns the
+ *  plan with them, and the names that found no place. */
+export async function addPictures(plan: PaintPlan, files: readonly File[], replace: boolean): Promise<{ plan: PaintPlan; left: string[] }> {
   const materials = plan.materials.map(m => ({ ...m, maps: { ...m.maps } })), slots = plan.slots.map(s => ({ ...s })), fresh: PaintPlan['fresh'] = [], left: string[] = []
   for (const file of files.filter(isPicture)) {
     let at = slots.findIndex(s => stem(s.name) === stem(file.name))
+    if (at < 0 && OTHER.test(stem(file.name))) { left.push(file.name); continue }
     const open = slots.filter(s => !s.ready)
     const kind = kindOf(file.name) ?? (open.length === 1 ? open[0].kind : 'color')
     if (at < 0) at = slots.findIndex(s => !s.ready && s.kind === kind)
@@ -139,7 +143,7 @@ export async function addPictures(plan: PaintPlan, files: readonly File[]): Prom
           if (kind === 'metalness') m.metalness = 1
           if (kind === 'roughness') m.roughness = 1
         }
-      } else if (same.length === 1) at = slots.indexOf(same[0])     // another one in the place of the only one
+      } else if (replace && same.length === 1) at = slots.indexOf(same[0])     // another one in the place of the only one
       else { left.push(file.name); continue }
     }
     fresh.push({ at, picture: await openPicture(file) })

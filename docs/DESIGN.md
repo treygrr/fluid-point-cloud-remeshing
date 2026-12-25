@@ -13,7 +13,8 @@ document of that method: it is in that branch.
 3. **Simulate.** The squares are planned for the whole model first. Then the spheres, which start on vertices of the
    model, flow into the planned places and are connected into a film.
 4. **Rebuild Mesh.** The film becomes a mesh of quads only, with the surface of the model.
-5. **Export OBJ.** The rebuilt mesh; before it is rebuilt, the spheres as points.
+5. **Bake Maps.** The normals, distance, occlusion and textures of the original on the rebuilt mesh: section 6.
+6. **Export OBJ.** The rebuilt mesh; before it is rebuilt, the spheres as points.
 
 ## 2. The fluid
 
@@ -116,11 +117,34 @@ is rebuilt from the fluid as it is.
 The page finds the sphere under the pointer itself (`viewport/picking.ts`: ray against the spheres), and sends the
 engine the strokes (`Session.brush`, `Session.history`).
 
-## 6. Code
+## 6. The bake (`src/engine/bake/`)
+
+- **Unwrap** (`charts.ts`, `flatten.ts`, `pack.ts`). The quads are grown into charts that face about one way and are cut
+  at hard edges. Each is laid flat as rigidly as possible; one that would fold or stretch too much is cut in two. Then
+  they are packed into the square, with a margin around each.
+- **Rays** (`low.ts`, `trace.ts`). From every texel a ray goes along the smooth normal of the new mesh, both ways, to the
+  layer of the original that belongs there. Where none is met, the nearest place is taken (Rays That Missed). How far
+  is found out from how far the mesh lies from the original (Ray Reach 0).
+- **What is read there** (`paint.ts`). Normal: tangent space, green up, with the detail of the original's own normal
+  map. Distance: signed, along the normal, up to the farthest texel. Occlusion: rays over the half sphere, evened out
+  within a chart. Textures: color, and roughness, metalness and glow if the model has them; colors of corners too.
+- **Files** (`files.ts`). A ZIP: GLB with the maps inside, OBJ with the quads and an MTL, every map as PNG (distance with
+  16 bits), and a text with the scale of the distance.
+
+Several workers trace at once (`src/worker/farm.ts`). They share one copy of the model when the page is served with the
+two Cross-Origin headers in `vite.config.ts` and `deploy/nginx.conf`; without them each gets its own copy.
+
+A file may only name its pictures. The Bake tab lists those that are missing; they can be added there or dropped on the
+window. A bake belongs to one mesh: when that changes, the maps are gone.
+
+Limits: a mesh of many scraps gets many charts (the hair: 4,740, a third of the texture used at 2048), with a few
+texels that overlap. Where two parts of the original nearly touch, such as under laces, edges can look ragged.
+
+## 7. Code
 
 | Where | What |
 | --- | --- |
-| `src/engine/pipeline.ts` | `createSession()`: `loadSource`, `run` (the simulation, streamed), `rebuild`, `exportObj` |
+| `src/engine/pipeline.ts` | `createSession()`: `loadSource`, `run` (the simulation, streamed), `rebuild`, `bake`, `exportObj` |
 | `src/engine/remesh/plan.ts`, `planfield.ts`, `plangrid.ts`, `frontal.ts`, `places.ts`, `netplan.ts` | the plan |
 | `src/engine/remesh/bonds.ts` | the film grows into the plan |
 | `src/engine/remesh/tension.ts` | surface tension, the knots, the connections, putting a sphere on the surface |
@@ -130,6 +154,7 @@ engine the strokes (`Session.brush`, `Session.history`).
 | `src/engine/remesh/context.ts` | the tables of a model, made once and kept: surface, candidates, rank, lines, directions |
 | `src/engine/remesh/linescale.ts` | hard lines at the size of the squares |
 | `src/engine/remesh/triangulate.ts`, `pair.ts` | the join |
+| `src/engine/bake/` | the bake |
 | `src/engine/source/` | reading and cleaning a model, closest points |
 | `src/worker/` | the engine in a Web Worker |
 | `src/ui/` | the page: `store.ts`, `viewport/` (three.js; `spheres.ts` draws spheres, squares and anchors; `brushInput.ts` is the pointer as a brush), `panels/` |
@@ -138,10 +163,10 @@ Comments in the files that were kept from the earlier method still name sections
 and so on): those sections are in the branch `symmetric-cloud-and-point-squares`.
 
 `npm run dev` starts the page. `npm run bench` simulates and rebuilds the sample models and prints the figures.
-`npm test` runs the tests that are left: of reading a model, the tables and the grid. The simulation and the rebuild
-have no tests of their own yet.
+`npm test` runs the tests that are left: of reading a model, the tables and the grid. The simulation, the rebuild
+and the bake have no tests of their own yet.
 
-## 7. Where it stands
+## 8. Where it stands
 
 Measured with `npm run bench` (regular = inner vertices with four edges). "Before" is the film that looked one square
 ahead instead of planning the whole model.

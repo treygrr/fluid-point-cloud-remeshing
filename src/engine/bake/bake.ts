@@ -96,7 +96,8 @@ export async function bake(
   if (cancelled()) throw new Error('The bake was cancelled.')
   onProgress(FINISHING, 0.93)
   const raw = sheet.finish()
-  // The distance goes from -range to range. A handful of texels far off must not take the depth from all others.
+  // The distance goes from -range to range: up to the farthest texel, so that none is cut off. A few far ones make the
+  // others pale to look at; the file has 16 bits, which is enough for them.
   let range = 0
   for (let i = 0; i < raw.distance.length; i++) range = Math.max(range, Math.abs(raw.distance[i]))
   range = Math.max(range, 1e-6 * D)
