@@ -65,9 +65,11 @@ const show = (look: Look): void => { store.look = look }
 
     <section class="group">
       <h3>Maps to Bake</h3>
-      <label v-for="flag in FLAGS" :key="flag.key" class="check line" :title="flag.help">
-        <input v-model="store.bakeSettings[flag.key]" type="checkbox" :data-bake="flag.key">{{ flag.label }}
-      </label>
+      <div class="flags">
+        <label v-for="flag in FLAGS" :key="flag.key" class="check line" :title="flag.help">
+          <input v-model="store.bakeSettings[flag.key]" type="checkbox" :data-bake="flag.key">{{ flag.label }}
+        </label>
+      </div>
       <label class="row size" title="Texels along each side of the maps.">
         <span class="label">Map Size</span>
         <select v-model.number="store.bakeSettings.size" class="wide" data-bake="size"><option v-for="size in SIZES" :key="size" :value="size">{{ size }} × {{ size }}</option></select>
@@ -89,10 +91,19 @@ const show = (look: Look): void => { store.look = look }
 .maps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; margin-bottom: 8px; }
 .map { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 3px 3px 4px; color: var(--text-dim); background: var(--panel-raised);
   border: 1px solid var(--line); border-radius: 4px; cursor: pointer; }
-.map:hover { background: #384050; }
+@media (hover: hover) { .map:hover { background: #384050; } }
 .map.on { color: var(--text); border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .map canvas, .word { width: 100%; aspect-ratio: 1; border-radius: 2px; background: var(--field); }
 .word { display: grid; place-items: center; font-weight: 600; }
 .line { display: flex; min-height: 22px; }
 .size { margin: 4px 0; }
+@media (pointer: coarse) {
+  .flags { display: grid; grid-template-columns: repeat(auto-fit, minmax(158px, 1fr)); gap: 0 12px; }
+  .line { min-height: 44px; }
+}
+/* One row that can be moved sideways: above it the model shows the map. */
+@media (max-width: 760px), (max-height: 500px) {
+  .maps { display: flex; margin: 0 -10px 4px; padding: 1px 10px 4px; overflow-x: auto; scrollbar-width: none; overscroll-behavior: contain auto; }
+  .map { flex: 0 0 78px; font-size: 12px; }
+}
 </style>

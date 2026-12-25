@@ -2,6 +2,7 @@
 // The first step: the model, whether both of its sides are the same, and its textures.
 import { computed } from 'vue'
 import { SAMPLE_NAMES } from '../../engine/testmeshes'
+import { sheet } from '../Popover.vue'
 import { useAppStore } from '../store'
 import PicturesPanel from './PicturesPanel.vue'
 import PlaneChoice from './PlaneChoice.vue'
@@ -16,6 +17,7 @@ function onSample(event: Event): void {
   const select = event.target as HTMLSelectElement, name = select.value
   select.value = ''
   select.blur()
+  sheet.value = null
   store.openSample(name)
 }
 </script>
@@ -25,7 +27,7 @@ function onSample(event: Event): void {
     <section class="group">
       <h3>Model</h3>
       <p v-if="store.source" class="name" :title="store.source.name">{{ store.source.name }}</p>
-      <p v-else class="dim">OBJ, STL, PLY, GLB, GLTF or FBX. You can also drop a file anywhere.</p>
+      <p v-else class="dim">OBJ, STL, PLY, GLB, GLTF or FBX.<span class="mouse"> You can also drop a file anywhere.</span></p>
       <label class="row">
         <span class="label">Samples</span>
         <select class="wide" aria-label="Samples" value="" data-role="samples" @change="onSample">

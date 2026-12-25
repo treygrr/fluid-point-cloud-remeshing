@@ -18,8 +18,8 @@ const listed = (losses: readonly string[]): string => losses.length < 2 ? losses
       <b id="ask-title">{{ store.warning.title }}</b>
       <p>This removes {{ listed(store.warning.losses) }}.</p>
       <span class="answers">
-        <button class="btn big" data-action="stay" autofocus @click="store.answer(false)">Stay</button>
-        <button class="btn big primary" data-action="go" @click="store.answer(true)">{{ store.warning.yes }}</button>
+        <button type="button" class="btn big" data-action="stay" autofocus @click="store.answer(false)">Stay</button>
+        <button type="button" class="btn big primary" data-action="go" @click="store.answer(true)">{{ store.warning.yes }}</button>
       </span>
     </form>
   </dialog>

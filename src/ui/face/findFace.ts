@@ -7,6 +7,7 @@ import { FRAME, earLoop, outlinesOf } from './outlines'
 import type { FaceLoop } from './outlines'
 import { Shots } from './shots'
 import type { Look, Places } from './shots'
+import { cross, dot, less, unit } from './vectors'
 
 const FACE = {
   AROUND: 8,             // pictures around the model, for each way that may be up
@@ -39,11 +40,6 @@ class Finder {
 
   dispose(): void { this.worker.terminate() }
 }
-
-const less = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-const dot = (a: Vec3, b: Vec3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
-const unit = (a: Vec3): Vec3 => { const l = Math.hypot(...a) || 1; return [a[0] / l, a[1] / l, a[2] / l] }
 
 /** How a face lies on the model, from the points of it in a picture. */
 function poseOf(places: Places, marks: Float32Array): { look: Look; height: number } | null {

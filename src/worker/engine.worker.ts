@@ -149,7 +149,7 @@ export function serveSession(session: Session, post: Post, farm?: Farm): (messag
         break
       case 'bringBack':
         enqueue(id, () => {
-          const out = session.bringBack(), { mesh, buffers } = copyOf(out.mesh)
+          const out = session.bringBack(message.first), { mesh, buffers } = copyOf(out.mesh)
           post({ type: 'broughtBack', id, mesh, stats: out.stats, undo: out.undo, redo: out.redo }, buffers as Transferable[])
         })
         break

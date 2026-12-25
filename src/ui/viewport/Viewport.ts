@@ -124,11 +124,17 @@ export class Viewport {
     this.controls.zoomToCursor = true
     this.controls.mouseButtons = { LEFT: MOUSE.ROTATE, MIDDLE: MOUSE.PAN, RIGHT: MOUSE.PAN }
     this.controls.addEventListener('change', () => this.requestRender())
+    // The controls listen on the document, and take the moves of every finger for those of the one that turns the view.
+    document.body.addEventListener('pointermove', this.keepFrom)
+    // A phone takes the graphics away from a page in the background, and gives them back empty.
+    this.canvas.addEventListener('webglcontextrestored', () => this.requestRender())
 
     this.observer = new ResizeObserver(() => this.resize())
     this.observer.observe(host)
     this.resize()
   }
+
+  private readonly keepFrom = (e: PointerEvent): void => { if (e.pointerType === 'touch' && e.target !== this.canvas) e.stopPropagation() }
 
   /** Which of the views is drawn. All of them look at the model from the same place. */
   show(view: ViewName): void {
@@ -366,7 +372,7 @@ export class Viewport {
     this.modelEdges.material.color.set(view.source ? MODEL_EDGE.on : MODEL_EDGE.bare)
     this.middle.visible = base && this.asked
     this.loops.object.visible = this.loops.some && loaded && (base || fluid) && (view.loops || this.adjusting)
-    this.loops.setHandles(this.adjusting, this.renderer.getPixelRatio())
+    this.loops.setHandles(this.adjusting)
     const faces = mesh && (name === 'baked' ? !baked : view.quads), edges = mesh && (name === 'baked' ? view.bakedEdges : view.edges)
     this.quads.object.visible = faces || edges
     this.quads.show(faces, edges, !faces && !behind && !baked)
@@ -414,6 +420,7 @@ export class Viewport {
   }
 
   dispose(): void {
+    document.body.removeEventListener('pointermove', this.keepFrom)
     cancelAnimationFrame(this.frameRequest)
     this.observer.disconnect()
     this.controls.dispose()

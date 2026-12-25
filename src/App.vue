@@ -68,11 +68,24 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.app { display: grid; height: 100%; grid-template: 'steps steps' 52px 'panel view' minmax(0, 1fr) 'actions view' auto / 312px minmax(0, 1fr); }
+/* On a phone what is around the cut-outs of the screen has the colour of the bars. Two fingers never zoom the page: once
+   only the model is in sight there would be no way back. */
+.app { display: grid; height: 100dvh; padding: env(safe-area-inset-top) env(safe-area-inset-right) var(--safe-bottom) env(safe-area-inset-left); background: var(--panel); touch-action: pan-x pan-y;
+  grid-template: 'steps steps' var(--bar) 'panel view' minmax(0, 1fr) 'actions view' auto / 312px minmax(0, 1fr); }
 .steps { grid-area: steps; }
 .panel { grid-area: panel; border-right: 1px solid var(--line); }
 .actions { grid-area: actions; border-top: 1px solid var(--line); border-right: 1px solid var(--line); }
 .view { grid-area: view; }
 .drop { position: fixed; inset: 8px; z-index: 30; display: grid; place-items: center; font-size: 18px;
   background: #1a1d23cc; border: 2px dashed var(--accent); border-radius: 8px; pointer-events: none; }
+/* The model takes the screen. The settings come up between it and the buttons, and it stays in sight above them. */
+@media (max-width: 760px), (max-height: 500px) {
+  .app { grid-template: 'steps' var(--bar) 'view' minmax(0, 1fr) 'panel' auto 'actions' auto / minmax(0, 1fr); }
+  .panel, .actions { border-right: 0; }
+}
+/* On its side: the buttons, the brushes and the settings are in a column on the right (ViewportPane.vue puts its parts here). */
+@media (max-height: 500px) and (orientation: landscape) {
+  .app { grid-template: 'steps steps' var(--bar) 'tabs panel' auto 'stage panel' minmax(0, 1fr) 'stage actions' auto / minmax(0, 1fr) minmax(208px, auto); }
+  .actions { width: 0; min-width: 100%; }
+}
 </style>

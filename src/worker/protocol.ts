@@ -14,7 +14,7 @@ export type ToWorker =
   | { type: 'history'; id: number; step: -1 | 1 }
   | { type: 'replay'; id: number; events: BrushEvent[] }
   | { type: 'setAside'; id: number }
-  | { type: 'bringBack'; id: number }
+  | { type: 'bringBack'; id: number; first: boolean }
   | { type: 'exportObj'; id: number }
   | { type: 'paint'; id: number; materials: Material[]; pictures: { at: number; picture: Picture }[] }
   | { type: 'bake'; id: number; settings: BakeSettings }

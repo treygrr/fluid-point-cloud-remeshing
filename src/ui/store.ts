@@ -21,7 +21,8 @@ import { showsPaint } from './viewport/painted'
 import type { Coat } from './viewport/painted'
 import { mergeParams, parseParams } from './params'
 
-export type Status = 'empty' | 'loading' | 'running' | 'rebuilding' | 'baking' | 'done' | 'error'
+/** What the app is doing. An error is no state of its own: it is a message, and what was there before it is still there. */
+export type Status = 'empty' | 'loading' | 'running' | 'rebuilding' | 'baking' | 'done'
 /** How the rebuilt mesh is shown once it is baked: as it is, with all its maps, or one of them. */
 export type Look = 'plain' | 'all' | MapKind
 
@@ -56,6 +57,12 @@ export const useAppStore = defineStore('app', () => {
 
   const status = ref<Status>('empty')
   const error = ref<string | null>(null)
+  /** Something did not work: says why, and leaves the app ready to go on with what it has. */
+  function failed(reason: unknown): void {
+    status.value = source.value ? 'done' : 'empty'
+    error.value = messageOf(reason)
+    onProgress('', 0)
+  }
   const progress = reactive({ stage: '', fraction: 0, pass: 0 })
 
   /** The spheres: replaced by every streamed snapshot. */
@@ -85,8 +92,9 @@ export const useAppStore = defineStore('app', () => {
   const notice = ref<string | null>(null)
   function noteMissing(name: string, plan: PaintPlan): void {
     const missing = plan.slots.filter(slot => !slot.ready).length, them = missing === 1 ? 'it' : 'them'
-    const how = /\.fbx$/i.test(name) ? ` In Blender, export with Path Mode on Copy and the box button next to it (Embed Textures) on.` : ''
-    notice.value = missing > 0 ? `"${name}" only names its ${missing === 1 ? 'texture' : `${missing} textures`}: the ${missing === 1 ? 'picture is' : 'pictures are'} not in the file.${how} Or drop ${them} here.` : null
+    const phone = matchMedia('(pointer: coarse)').matches            // nothing can be dropped there
+    const how = !phone && /\.fbx$/i.test(name) ? ` In Blender, export with Path Mode on Copy and the box button next to it (Embed Textures) on.` : ''
+    notice.value = missing > 0 ? `"${name}" only names its ${missing === 1 ? 'texture' : `${missing} textures`}: the ${missing === 1 ? 'picture is' : 'pictures are'} not in the file.${how} ${phone ? `Add ${them} in the settings of Open.` : `Or drop ${them} here.`}` : null
   }
   watch(mesh, () => { baked.value = null })
 
@@ -159,8 +167,33 @@ export const useAppStore = defineStore('app', () => {
   const loopsUsed = computed(() => (['eyes', 'mouth', 'nose', 'ears'] as const).flatMap(part => (loopParts[part] ? loops.value.filter(l => l.part === part) : [])))
   /** The loops that the fluid shown goes along; null while it is the one from before the first of them. */
   const applied = shallowRef<FaceLoop[] | null>(null)
+  /** The loops as they were before each change by the user, and those that were taken back. Of each: how many strokes the
+   *  fluid had then, so that both kinds are taken back in the order in which they were made. */
+  type LoopsBefore = { loops: FaceLoop[]; strokes: number }
+  const loopsPast = shallowRef<LoopsBefore[]>([]), loopsNext = shallowRef<LoopsBefore[]>([])
   /** The user has moved or laid a loop: it would not be found again as it is. */
-  const loopsTouched = ref(false)
+  const loopsTouched = computed(() => loopsPast.value.length > 0 && (loops.value.length > 0 || face.value === 'found'))
+  /** Called before the user changes the loops, once for all of a drag. */
+  function noteLoops(): void {
+    loopsPast.value = [...loopsPast.value, { loops: loops.value, strokes: strokeCount.value }]
+    loopsNext.value = []
+  }
+  /** The drag that is going on was none: the loops are as before it. */
+  function forgetDrag(): void {
+    const before = loopsPast.value.at(-1)
+    if (!before) return
+    loopsPast.value = loopsPast.value.slice(0, -1)
+    loops.value = before.loops
+  }
+  function stepLoops(step: -1 | 1): void {
+    const [from, to] = step < 0 ? [loopsPast, loopsNext] : [loopsNext, loopsPast], last = from.value.at(-1)
+    if (!last) return
+    from.value = from.value.slice(0, -1)
+    to.value = [...to.value, { loops: loops.value, strokes: last.strokes }]
+    loops.value = last.loops
+  }
+  /** Loops are being laid by hand: the next part is offered after each. */
+  const laying = ref(false)
   /** The loops are others than those that the fluid goes along. */
   const loopsWaiting = computed(() => {
     const now = loopsUsed.value, then = applied.value ?? []
@@ -183,31 +216,44 @@ export const useAppStore = defineStore('app', () => {
       else if (own) moved.get(name)!.set(i, image)
       else moved.set(loop.twin, new Map([[i, image]]))
     }
-    loopsTouched.value = true
     loops.value = loops.value.map(l => (moved.has(l.name) ? { ...l, points: l.points.map((p, i) => moved.get(l.name)!.get(i) ?? p) } : l))
+  }
+
+  /** Lays loops where the user pressed on the model: each takes the place of the one with its name. */
+  function layLoops(laid: readonly FaceLoop[]): void {
+    placing.value = null
+    if (laid.length === 0) return
+    noteLoops()
+    for (const { part } of laid) loopParts[part] = true
+    loops.value = [...loops.value.filter(l => !laid.some(n => n.name === l.name)), ...laid]
+  }
+  function removeLoops(part: FacePart): void {
+    noteLoops()
+    loops.value = loops.value.filter(l => l.part !== part)
   }
 
   function forgetFace(): void {
     face.value = 'unasked'
     loops.value = []
+    loopsPast.value = loopsNext.value = []
     placing.value = null
-    loopsTouched.value = false
+    laying.value = false
   }
 
   /** Looks for a face on the model, and lays the loops around its eyes, nose and mouth. */
   async function lookForFace(): Promise<void> {
     if (!source.value || !sourceMesh.value) return
-    const token = loadToken, model = sourceMesh.value
+    const model = sourceMesh.value
     status.value = 'loading'
     face.value = 'looking'
     onProgress('Looking for a face', 0.5)
     let found: FaceLoop[] | null = null
     try {
-      found = await findFace(model, coat.value, source.value, mirror.value, () => token !== loadToken || sourceMesh.value !== model)
+      found = await findFace(model, coat.value, source.value, mirror.value, () => sourceMesh.value !== model)
     } catch (reason) {
-      if (token === loadToken) notice.value = `The model could not be searched for a face: ${messageOf(reason)}`
+      if (sourceMesh.value === model) notice.value = `The model could not be searched for a face: ${messageOf(reason)}`
     }
-    if (token !== loadToken || sourceMesh.value !== model) return
+    if (sourceMesh.value !== model) return
     loops.value = found ? (mirror.value ? evenOut(found, mirror.value.axis, mirror.value.at) : found) : []
     face.value = found ? 'found' : 'none'
     status.value = 'done'
@@ -219,7 +265,7 @@ export const useAppStore = defineStore('app', () => {
     if (!source.value || status.value === 'loading' || step.value !== 'open') return
     clearTimeout(timer)
     asking.value = false
-    const token = loadToken, next = on ? { ...plane.value } : null, before = mirror.value
+    const token = modelToken, next = on ? { ...plane.value } : null, before = mirror.value
     if (next || before) {
       status.value = 'loading'
       error.value = null
@@ -227,8 +273,8 @@ export const useAppStore = defineStore('app', () => {
       latestRun = null
       onProgress(next ? 'Making it symmetrical' : 'Taking the symmetry off', 0.3)
       try {
-        const { info, shape } = await client.setSymmetry(next, (_, fraction) => { if (token === loadToken) onProgress('Making it symmetrical', fraction) })
-        if (token !== loadToken) return
+        const { info, shape } = await client.setSymmetry(next, (_, fraction) => { if (token === modelToken) onProgress('Making it symmetrical', fraction) })
+        if (token !== modelToken) return
         forgetModel()
         forgetFace()
         mirror.value = next
@@ -239,7 +285,7 @@ export const useAppStore = defineStore('app', () => {
         status.value = 'done'
         onProgress('', 0)
       } catch (reason) {
-        if (token === loadToken) { status.value = 'error'; error.value = messageOf(reason) }
+        if (token === modelToken) failed(reason)
         return
       }
     }
@@ -280,6 +326,7 @@ export const useAppStore = defineStore('app', () => {
       const final = await client.run(using, {
         onProgress,
         onSnapshot(pass, last, spheres, passStats) {
+          if (token !== runToken) return
           progress.pass = pass
           fluid.value = markRaw(spheres)
           stats.value = passStats
@@ -296,10 +343,7 @@ export const useAppStore = defineStore('app', () => {
       }
     } catch (reason) {
       if (token === runToken) {
-        if (status.value === 'running') {
-          status.value = 'error'
-          error.value = messageOf(reason)
-        }
+        if (status.value === 'running') failed(reason)
         throw reason
       }
     }
@@ -324,53 +368,83 @@ export const useAppStore = defineStore('app', () => {
     if (out.connected !== undefined && stats.value) stats.value = { ...stats.value, connected: out.connected }
   }
 
-  let strokesBefore: Strokes = strokes
+  /** A fluid that the worker has set aside: the strokes that it had, and the loops that it went along. */
+  interface Kept { strokes: Strokes; applied: FaceLoop[] | null }
+  /** The one from before the first loops. */
+  let plain: Kept = { strokes, applied: null }
+  /** The strokes that were made since the first loops were applied. */
+  const strokesSince = (): number => (applied.value ? strokes.done.filter(stroke => !plain.strokes.done.includes(stroke)).length : 0)
+
   /** Simulates the fluid again, along the loops of the face. The strokes that it had are made again. */
   async function applyLoops(): Promise<void> {
-    if (step.value !== 'face' || !settled.value || status.value !== 'done' || !loopsWaiting.value) return
-    if (loopsUsed.value.length === 0) return bringBack()
-    if (!applied.value) {
-      strokesBefore = { done: [...strokes.done], undone: [...strokes.undone] }
-      await client.setAside()
-    }
-    const before = strokes, token = loadToken
-    applied.value = loopsUsed.value
-    let whole = false
-    try { whole = (await run()).stopped === 'settled' } catch (reason) {
-      if (token !== loadToken) return
-      const why = (status.value as Status) === 'error' ? messageOf(reason) : null
-      await bringBack()
-      if (why) error.value = why
+    if (step.value !== 'face' || !settled.value || status.value !== 'done' || stroking || !loopsWaiting.value) return
+    const token = modelToken, before: Kept = { strokes: { done: [...strokes.done], undone: [...strokes.undone] }, applied: applied.value }
+    laying.value = false
+    if (loopsUsed.value.length === 0) {
+      await bringBack(plain)
+      if (token === modelToken) await makeStrokes(before.strokes.done)
       return
     }
-    if (token !== loadToken) return
-    if (!whole) return bringBack()
-    if (before.done.length === 0) return
-    status.value = 'loading'
-    onProgress('Making your strokes again', 0.9)
-    try { brushed(await client.replay(before.done.flat())) } finally { if (token === loadToken) status.value = 'done' }
-    strokes = { done: before.done, undone: [] }
-    strokeCount.value = before.done.length
+    status.value = 'running'
+    let whole = false
+    try {
+      await client.setAside()
+      if (token !== modelToken) return
+      if (!before.applied) plain = before
+      applied.value = loopsUsed.value
+      whole = (await run()).stopped === 'settled'
+    } catch { /* `error` says why, unless it was cancelled */ }
+    if (token !== modelToken) return
+    if (whole) return makeStrokes(before.strokes.done)
+    const why = error.value
+    await bringBack(before)
+    if (token === modelToken) error.value = why
   }
 
-  /** The fluid from before the first loops, with the strokes that it had. */
-  async function bringBack(): Promise<void> {
+  /** A fluid that was set aside, with the strokes that it had: the last one, or the one from before the first loops. */
+  async function bringBack(kept: Kept): Promise<void> {
     if (!applied.value) return
-    const token = loadToken
+    const token = modelToken
     status.value = 'loading'
     error.value = null
     try {
-      const out = await client.bringBack()
-      if (token !== loadToken) return
+      const out = await client.bringBack(kept.applied === null)
+      if (token !== modelToken) return
       runToken++
       stats.value = out.stats
       brushed(out)
       settled.value = true
-      applied.value = null
-      strokes = strokesBefore
+      applied.value = kept.applied
+      strokes = { done: [...kept.strokes.done], undone: [...kept.strokes.undone] }
       strokeCount.value = strokes.done.length
     } finally {
-      if (token === loadToken) { status.value = 'done'; onProgress('', 0) }
+      if (token === modelToken) { status.value = 'done'; onProgress('', 0) }
+    }
+  }
+
+  /** Gives the fluid shown the strokes that another one had: those that both have first are left as they are. */
+  async function makeStrokes(wanted: readonly BrushEvent[][]): Promise<void> {
+    const token = modelToken
+    let same = 0
+    while (same < wanted.length && strokes.done[same] === wanted[same]) same++
+    if (same === wanted.length && same === strokes.done.length) return
+    status.value = 'loading'
+    onProgress('Making your strokes again', 0.9)
+    try {
+      while (strokes.done.length > same && undoCount.value > 0) {
+        const out = await client.history(-1)
+        if (token !== modelToken) return
+        brushed(out)
+        strokes.undone.push(strokes.done.pop()!)
+      }
+      if (strokes.done.length === same && same < wanted.length) {
+        const out = await client.replay(wanted.slice(same).flat())
+        if (token !== modelToken) return
+        brushed(out)
+        strokes = { done: [...wanted], undone: [] }
+      }
+    } finally {
+      if (token === modelToken) { strokeCount.value = strokes.done.length; status.value = 'done'; onProgress('', 0) }
     }
   }
 
@@ -390,10 +464,7 @@ export const useAppStore = defineStore('app', () => {
       stats.value = built.stats
       return built.stats
     } catch (reason) {
-      if (token === runToken && status.value === 'rebuilding') {
-        status.value = 'error'
-        error.value = messageOf(reason)
-      }
+      if (token === runToken && status.value === 'rebuilding') failed(reason)
       throw reason
     }
   }
@@ -416,10 +487,7 @@ export const useAppStore = defineStore('app', () => {
       if (look.value !== 'all' && look.value !== 'plain' && !out.maps[look.value]) look.value = 'all'
       return out
     } catch (reason) {
-      if (status.value === 'baking') {
-        status.value = 'error'
-        error.value = messageOf(reason)
-      }
+      if (status.value === 'baking') failed(reason)
       throw reason
     }
   }
@@ -480,15 +548,36 @@ export const useAppStore = defineStore('app', () => {
     if (stroke) to.push(stroke)
     strokeCount.value = done.length
   }
-  const undo = (): void => { stepStrokes(-1).catch(() => undefined) }
-  const redo = (): void => { stepStrokes(1).catch(() => undefined) }
+  /** What is taken back next, or done again: a stroke, or in the step of the face what was done to the loops. */
+  const next = (from: LoopsBefore[], count: number, last: (strokes: number) => boolean): 'loops' | 'stroke' | null => {
+    const change = step.value === 'face' && status.value === 'done' ? from.at(-1) : undefined
+    return change && (count === 0 || last(change.strokes)) ? 'loops' : count > 0 && canBrush.value ? 'stroke' : null
+  }
+  const canUndo = computed(() => next(loopsPast.value, undoCount.value, then => then >= strokeCount.value))
+  /** There is something to take back or to do again, if not at this moment. */
+  const changed = computed(() => undoCount.value > 0 || redoCount.value > 0 || (step.value === 'face' && loopsPast.value.length + loopsNext.value.length > 0))
+  const canRedo = computed(() => next(loopsNext.value, redoCount.value, then => then <= strokeCount.value))
+  /** Both say what it was. */
+  function undo(): 'loops' | 'stroke' | null {
+    const what = canUndo.value
+    if (what === 'loops') stepLoops(-1)
+    else stepStrokes(-1).catch(() => undefined)
+    return what
+  }
+  function redo(): 'loops' | 'stroke' | null {
+    const what = canRedo.value
+    if (what === 'loops') stepLoops(1)
+    else stepStrokes(1).catch(() => undefined)
+    return what
+  }
 
   /** The run that follows a change of the settings by itself, after `delay` ms without another one. */
   function scheduleRun(delay: number = RUN_DELAY): void {
     clearTimeout(timer)
     // Strokes are not thrown away by a slider: there the button is waited for, which warns.
     if (!autoRun.value || !source.value || status.value === 'loading' || step.value !== 'fluid' || strokeCount.value > 0) return
-    timer = setTimeout(runQuietly, delay)
+    // The stroke that was begun in the meantime is not thrown away either.
+    timer = setTimeout(() => { if (!stroking && strokeCount.value === 0 && !warning.value) runQuietly() }, delay)
   }
 
   watch(params, () => scheduleRun(), { deep: 1, flush: 'sync' })
@@ -499,19 +588,21 @@ export const useAppStore = defineStore('app', () => {
   }, { flush: 'sync' })
   watch(params, value => writeStorage(PARAMS_KEY, JSON.stringify(value)), { deep: true })
 
-  let loadToken = 0
+  /** Counts what was asked to be opened, and what of it could be read: only that takes the place of the model. */
+  let loadToken = 0, modelToken = 0
 
-  /** Shows the model `read` returns. When reading fails, the model before it stays, and `error` says why. */
+  /** Shows the model `read` returns. When reading fails, `error` says why, and the model before it stays with all that was
+   *  made of it, and with what is being made. */
   async function load(read: () => LoadedModel | Promise<LoadedModel>, ask = false): Promise<SourceInfo> {
     clearTimeout(timer)
-    const token = ++loadToken
+    const token = ++loadToken, idle = free.value
     const superseded = (): Error => new Error('Another model was loaded instead.')
-    status.value = 'loading'
-    error.value = notice.value = null
-    asking.value = false
-    progress.pass = 0
-    onProgress('Reading the file', 0)
-    let handedOver = false
+    if (idle) {
+      status.value = 'loading'
+      onProgress('Reading the file', 0)
+    }
+    error.value = null
+    let mine = 0
     try {
       await new Promise(resolve => setTimeout(resolve))        // lets the page show that it is busy
       const input = await read()
@@ -525,13 +616,18 @@ export const useAppStore = defineStore('app', () => {
         materials: plan.materials, pictures,
         skin: { uvs: skin.uvs?.slice() ?? null, normals: skin.normals?.slice() ?? null, colors: skin.colors?.slice() ?? null, material: skin.material?.slice() ?? null },
       } : null
-      handedOver = true
+      mine = ++modelToken
+      status.value = 'loading'
+      notice.value = null
+      asking.value = false
+      progress.pass = 0
+      onProgress('Reading the file', 0)
       runToken++
       latestRun = null
       const info = await client.loadSource({ name, positions, indices, skin }, (stage, fraction) => {
-        if (token === loadToken) onProgress(stage, fraction)
+        if (mine === modelToken) onProgress(stage, fraction)
       })
-      if (token !== loadToken) throw superseded()
+      if (mine !== modelToken) throw superseded()
       forgetModel()
       if (plan) await client.setPaint(plan.materials, plan.fresh)
       paint.value = plan && own ? markRaw({ ...plan, fresh: [] }) : null
@@ -550,19 +646,19 @@ export const useAppStore = defineStore('app', () => {
       asking.value = ask
       return info
     } catch (reason) {
-      if (token === loadToken) {
-        status.value = 'error'
-        error.value = messageOf(reason)
-        if (handedOver) {                      // the worker has let go of the old model
-          source.value = null
-          sourceMesh.value = null
-          forgetModel()
-          forgetFace()
-          step.value = 'open'
-          mirror.value = null
-          paint.value = null
-          putOn(null)
-        }
+      if (mine > 0 && mine === modelToken) {   // the worker has let go of the old model
+        source.value = null
+        sourceMesh.value = null
+        forgetModel()
+        forgetFace()
+        step.value = 'open'
+        mirror.value = null
+        paint.value = null
+        putOn(null)
+        failed(reason)
+      } else if (mine === 0 && token === loadToken) {
+        if (idle) failed(reason)
+        else error.value = messageOf(reason)
       }
       throw reason
     }
@@ -591,6 +687,7 @@ export const useAppStore = defineStore('app', () => {
   /** What the user is asked before something of theirs is taken away; null when nothing is asked. */
   const warning = shallowRef<{ title: string; losses: string[]; yes: string; go: () => void } | null>(null)
   function warn(title: string, losses: string[], yes: string, go: () => void): void {
+    clearTimeout(timer)
     if (losses.length === 0) go()
     else warning.value = { title, losses, yes, go }
   }
@@ -599,21 +696,23 @@ export const useAppStore = defineStore('app', () => {
     const asked = warning.value
     warning.value = null
     if (yes) asked?.go()
+    else if (stale.value) scheduleRun()
   }
 
-  const strokesSaid = (): string => `your ${strokeCount.value === 1 ? 'brush stroke' : `${strokeCount.value} brush strokes`}`
+  const strokesSaid = (count = strokeCount.value): string => `your ${count === 1 ? 'brush stroke' : `${count} brush strokes`}`
   /** What is taken away when a step is gone back to: what the steps after it made. */
   function lossesOf(to: Step): string[] {
     const out: string[] = [], n = at(to)
     if (n < at('fluid') && fluid.value) out.push('the bubbles')
     if (n < at('fluid') && strokeCount.value > 0) out.push(strokesSaid())
     if (n < at('face') && (applied.value || loopsTouched.value)) out.push('the face loops')
+    if (n === at('fluid') && strokesSince() > 0) out.push(`${strokesSaid(strokesSince())} made after them`)
     if (n < at('mesh') && mesh.value) out.push('the new mesh')
     if (n < at('bake') && baked.value) out.push('the baked maps')
     return out
   }
 
-  const free = computed(() => status.value === 'done' || status.value === 'error' || status.value === 'empty')
+  const free = computed(() => status.value === 'done' || status.value === 'empty')
   /** Whether a step can be gone to now: every one before this one, and the next one once this one is done. */
   function canGo(to: Step): boolean {
     const n = at(to) - at(step.value)
@@ -627,16 +726,18 @@ export const useAppStore = defineStore('app', () => {
     if (to === step.value) return
     clearTimeout(timer)
     placing.value = null
+    laying.value = false
+    error.value = null
     if (at(to) < at(step.value)) {
-      error.value = null
-      if (status.value === 'error') status.value = 'done'
       if (at(to) < at('bake')) baked.value = null
       if (at(to) < at('mesh')) mesh.value = null
       if (to === 'open') { forgetModel(); forgetFace() }
-      if (to === 'fluid') { await bringBack(); forgetFace() }
+      if (to === 'fluid') { await bringBack(plain); forgetFace() }
       step.value = to
       return
     }
+    // A setting that was changed just now, and would have been used in a moment.
+    if (to === 'face' && autoRun.value && stale.value && strokeCount.value === 0 && (await run()).stopped !== 'settled') return
     step.value = to
     if (to === 'fluid' && autoRun.value && !fluid.value) await run()
     if (to === 'face' && face.value === 'unasked') await lookForFace()
@@ -655,6 +756,10 @@ export const useAppStore = defineStore('app', () => {
   }
   /** Opens files that the user chose or dropped: another model takes the place of all that was made. */
   function openFiles(files: readonly File[]): void {
+    if (status.value === 'baking' && source.value && files.every(isPicture)) {
+      notice.value = 'Wait until the maps are baked, then add the pictures again.'
+      return
+    }
     const go = (): void => { loadFiles(files).catch(() => undefined) }
     if (source.value && files.every(isPicture)) go()
     else warn('Open another model?', lossesOf('open'), 'Open It', go)
@@ -665,13 +770,12 @@ export const useAppStore = defineStore('app', () => {
 
   function dismissError(): void {
     error.value = null
-    if (status.value === 'error') status.value = source.value ? 'done' : 'empty'
   }
 
   return {
     source, sourceMesh, status, error, progress, fluid, stats, settled, mesh, params, autoRun,
-    canBrush, undoCount, redoCount, baked, look, bakeSettings, paint, hasTexturePlaces, coat, notice,
-    asking, mirror, plane, choosePlane, setSymmetry, face, loops, loopParts, loopsUsed, adjusting, placing, moveLoopPoint, lookForFace,
+    canBrush, undoCount, redoCount, canUndo, canRedo, changed, baked, look, bakeSettings, paint, hasTexturePlaces, coat, notice,
+    asking, mirror, plane, choosePlane, setSymmetry, face, loops, loopParts, loopsUsed, adjusting, placing, laying, noteLoops, forgetDrag, moveLoopPoint, layLoops, removeLoops, lookForFace,
     applied, loopsWaiting, applyLoops, stale, strokeCount,
     step, free, warning, answer, canGo, enter, goTo, simulate, openFiles, openSample,
     setParams, resetParams, run, runQuietly, cancel, rebuild, rebuildQuietly, loadFiles, loadSample, exportObj,

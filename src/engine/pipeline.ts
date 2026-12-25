@@ -17,7 +17,7 @@ import { buildPlan } from './remesh/plan'
 import { rebuild } from './remesh/rebuild'
 import { seed } from './remesh/seed'
 import { EDGE, Fluid, filmOf, linksOf, type Film } from './remesh/tension'
-import { prepareSource, type PreparedSource } from './source'
+import { SurfaceHit, prepareSource, type PreparedSource } from './source'
 import { bothSides, double, findMirrors, halve, onKeptSide, wholeInfo, wholeMesh } from './symmetry'
 import type { Brushed, BrushTool, Loop, Mirror, MirrorGuess, RunEvent, Session, Snapshot, SourceInfo, SourceInput, Stats } from './types'
 
@@ -66,8 +66,8 @@ export function createSession(): Session {
   let cache = newCache()
   // The film of the last run that came to rest. A run that was cancelled leaves none.
   let settled: Settled | null = null
-  // The film from before the loops of a face were laid, to go back to.
-  let aside: { settled: Settled; fluid: Snapshot; stats: Stats } | null = null
+  // The films that can be gone back to: the first one that was set aside, from before the loops of a face, and the last.
+  let aside: { settled: Settled; fluid: Snapshot; stats: Stats }[] = []
   // What the file has besides the shape, for baking, and what the last bake left to write files from.
   let painted: Painted | null = null
   let finished: Finished | null = null
@@ -81,7 +81,7 @@ export function createSession(): Session {
     async loadSource(input, onProgress) {
       result = null
       source = null
-      settled = aside = null
+      settled = null; aside = []
       painted = finished = null
       cache = newCache()
       raw = original = whole = mirror = null
@@ -103,7 +103,7 @@ export function createSession(): Session {
         both = { input: shape, source: null }
         info = wholeInfo(next, plane)
       }
-      result = null; settled = aside = null; finished = null
+      result = null; settled = null; aside = []; finished = null
       source = next; whole = both; mirror = plane && { ...plane }
       cache = newCache()
       if (painted && shape.skin) painted = { ...painted, ...shape.skin, positions: shape.positions, indices: shape.indices }
@@ -219,8 +219,9 @@ export function createSession(): Session {
           if (cancelled()) { yield snapshot(true, 'cancelled'); return }
           restMove = timed('msFluid', () => ease.pass())
           relaxed++
+          // After every pass, and not only when the fluid is shown: else it would depend on the speed of the computer.
+          timed('msFluid', () => ease.settle())
           if (performance.now() - shown >= SNAPSHOT_EVERY || relaxed === passes) {
-            timed('msFluid', () => ease.settle())
             yield snapshot(false, 'settled')
             shown = performance.now()
           }
@@ -239,7 +240,12 @@ export function createSession(): Session {
       const steps = rebuild(ctx, cloud, fluid, film)
       let step = steps.next()
       while (!step.done) step = steps.next()
-      const { mesh: made, corner, direct } = step.value, mesh = ctx.mirror ? wholeMesh(made, ctx.mirror) : made
+      const { mesh: made, corner, direct } = step.value, hit = new SurfaceHit()
+      const onSurface = (x: number, y: number, z: number, near: number): boolean => {
+        ctx.field.closest(x, y, z, hit)
+        return Math.hypot(hit.x - x, hit.y - y, hit.z - z) < near
+      }
+      const mesh = ctx.mirror ? wholeMesh(made, ctx.mirror, onSurface) : made
 
       // The squares that are a face of the mesh as they are: the same four vertices.
       let whole = direct ? cloud.count : 0
@@ -325,14 +331,15 @@ export function createSession(): Session {
 
     setAside() {
       if (!settled || !result) throw new Error('There is no fluid at rest to keep.')
-      aside = { settled, fluid: result.fluid, stats: result.stats }
+      aside = [...aside.slice(0, 1), { settled, fluid: result.fluid, stats: result.stats }]
     },
 
-    bringBack() {
-      if (!aside) throw new Error('No fluid was kept.')
-      settled = aside.settled
-      result = { fluid: aside.fluid, mesh: null, stats: aside.stats }
-      aside = null
+    bringBack(first = false) {
+      const kept = first ? aside[0] : aside.at(-1)
+      if (!kept) throw new Error('No fluid was kept.')
+      settled = kept.settled
+      result = { fluid: kept.fluid, mesh: null, stats: kept.stats }
+      aside = first ? [] : aside.slice(0, -1)
       finished = null
       return { mesh: result.fluid, stats: result.stats, undo: settled.undo.length, redo: settled.redo.length }
     },
@@ -369,7 +376,7 @@ export function createSession(): Session {
     dispose() {
       source = null
       result = null
-      settled = aside = null
+      settled = null; aside = []
       painted = finished = null
       raw = original = whole = mirror = null
       loops = []

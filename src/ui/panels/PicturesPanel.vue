@@ -7,6 +7,7 @@ import { useAppStore } from '../store'
 import { MAP_LABELS } from './results'
 
 const store = useAppStore()
+const TOUCH = matchMedia('(pointer: coarse)').matches
 const picker = ref<HTMLInputElement | null>(null)
 function onPick(event: Event): void {
   const input = event.target as HTMLInputElement, files = [...(input.files ?? [])]
@@ -15,7 +16,7 @@ function onPick(event: Event): void {
 }
 const slots = computed(() => store.paint?.slots ?? [])
 const note = computed(() => {
-  if (slots.value.some(slot => !slot.ready)) return 'The file only names these pictures, it does not hold them. Add them, or drop them on the window.'
+  if (slots.value.some(slot => !slot.ready)) return `The file only names these pictures, it does not hold them. Add them${TOUCH ? '.' : ', or drop them on the window.'}`
   if (slots.value.length > 0) return ''
   if (!store.paint) return 'This model has no textures or colors.'
   return store.hasTexturePlaces ? 'This model has texture coordinates but no pictures. You can add some.' : ''

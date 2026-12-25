@@ -11,6 +11,11 @@ export type FacePart = 'eyes' | 'nose' | 'mouth' | 'ears'
  *  goes over the middle, whose first point lies there. Point i of an eye or an ear has its image at i of the other one; point i of
  *  the nose and the mouth at n - i of the same. */
 export interface FaceLoop { name: string; part: FacePart; twin: string; points: Vec3[] }
+/** What the parts are called. Of a pair there are two, a left and a right one. */
+export const PARTS: readonly { part: FacePart; one: string; all: string; pair: boolean }[] = [
+  { part: 'eyes', one: 'Eye', all: 'Eyes', pair: true }, { part: 'nose', one: 'Nose', all: 'Nose', pair: false },
+  { part: 'mouth', one: 'Mouth', all: 'Mouth', pair: false }, { part: 'ears', one: 'Ear', all: 'Ears', pair: true },
+]
 
 const MOUTH = [0, 37, 39, 40, 185, 61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291, 409, 270, 269, 267]
 // The bridge, one side of the nose and what is under it. The loop is the line around them all, as a drop with a
@@ -23,7 +28,7 @@ const LEFT_EYE = [263, 249, 390, 373, 374, 380, 381, 382, 362, 398, 384, 385, 38
 /** Forehead, chin, and the two sides of the face. */
 export const FRAME = { top: 10, chin: 152, right: 234, left: 454 } as const
 
-const POINTS = { eye: 16, nose: 16, mouth: 20, ear: 16 }
+export const POINTS: Readonly<Record<FacePart, number>> = { eyes: 16, nose: 16, mouth: 20, ears: 16 }
 /** All in heights of the face. */
 const EAR = {
   WIDE: 0.15,            // an ear is narrower than twice this: what is, and stands out, may be one,
@@ -246,12 +251,12 @@ export function earLoop(places: Places, out: Vec3, height: number, width: number
     const R = ring[i % m] + (at - i) * (ring[(i + 1) % m] - ring[i % m]) + 0.5 + (EAR.AROUND * height) / cell
     line.push([(cx + 0.5 + x * R) * step, (cy + 0.5 + y * R) * step])
   }
-  return lift(places, evenly(line, POINTS.ear), 0.02 * height)
+  return lift(places, evenly(line, POINTS.ears), 0.02 * height)
 }
 
 /** The points of a line in the picture on the surface. A point that fell into a gap, as between the lips, comes back to
  *  where those before and after it are. */
-function lift(places: Places, line: Point[], unit: number): Vec3[] | null {
+export function lift(places: Pick<Places, 'near'>, line: Point[], unit: number): Vec3[] | null {
   const n = line.length, at = line.map(([x, y]) => places.near(x, y))
   if (at.some(p => !p)) return null
   const points = at as Vec3[]
@@ -275,7 +280,7 @@ export function outlinesOf(places: Places, marks: Float32Array): FaceLoop[] {
   const eyes = [RIGHT_EYE, LEFT_EYE].map(list => list.map(at)), balls = eyes.map(eye => eyeball(places, eye))
   // What was seen of one eye only is not trusted for a pair.
   const both = balls[0] !== null && balls[1] !== null
-  ;['Right Eye', 'Left Eye'].forEach((name, i) => add(name, 'eyes', i === 0 ? 'Left Eye' : 'Right Eye', evenly(both ? balls[i]! : eyes[i], POINTS.eye)))
+  ;['Right Eye', 'Left Eye'].forEach((name, i) => add(name, 'eyes', i === 0 ? 'Left Eye' : 'Right Eye', evenly(both ? balls[i]! : eyes[i], POINTS.eyes)))
   add('Mouth', 'mouth', 'Mouth', evenly(MOUTH.map(at), POINTS.mouth))
   add('Nose', 'nose', 'Nose', evenly(rounded(around(NOSE.map(at))), POINTS.nose))
   return loops

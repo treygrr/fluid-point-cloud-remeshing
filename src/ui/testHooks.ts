@@ -26,7 +26,7 @@ export interface TestHooks {
   setLook(look: string): void
   /** Moves the camera: from which side, and how much nearer than where the whole model is seen. */
   look(from: [number, number, number], nearer?: number, at?: [number, number, number]): void
-  state(): { step: Step; status: 'empty' | 'loading' | 'running' | 'rebuilding' | 'baking' | 'done' | 'error'; source: SourceInfo | null;
+  state(): { step: Step; status: 'empty' | 'loading' | 'running' | 'rebuilding' | 'baking' | 'done'; source: SourceInfo | null;
              stats: Stats | null; rounds: number; settled: boolean; error: string | null;
              tool: string; undo: number; redo: number; strokes: number }
   fluid(): Snapshot | null               // the spheres as shown; read it only

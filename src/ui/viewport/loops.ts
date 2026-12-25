@@ -46,17 +46,18 @@ export class LoopLayer {
     this.handles.geometry = new BufferGeometry().setAttribute('position', new BufferAttribute(Float32Array.from(ends), 3)).setAttribute('color', new BufferAttribute(Float32Array.from(own), 3))
   }
 
-  setHandles(on: boolean, ratio: number): void {
+  setHandles(on: boolean): void {
     this.handles.visible = on
-    this.handles.material.size = HANDLE * ratio
   }
 
-  /** The point of a loop that is nearest to a place, if one is within reach. */
-  near(place: Vec3, reach: number): { name: string; at: number } | null {
+  /** The point of a loop that is nearest to a place, if one is within reach. With `apart` that is no further than to the next
+   *  point of its loop: what cannot be told apart is not taken. */
+  near(place: Vec3, reach: number, apart = false): { name: string; at: number } | null {
+    const far = (p: Vec3, q: Vec3): number => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2])
     let best = reach, found: { name: string; at: number } | null = null
     for (const { name, points } of this.loops) points.forEach((p, at) => {
-      const d = Math.hypot(p[0] - place[0], p[1] - place[1], p[2] - place[2])
-      if (d < best) { best = d; found = { name, at } }
+      const d = far(p, place), n = points.length
+      if (d < best && (!apart || d < Math.min(far(p, points[(at + 1) % n]), far(p, points[(at + n - 1) % n])))) { best = d; found = { name, at } }
     })
     return found
   }

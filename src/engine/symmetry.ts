@@ -205,8 +205,32 @@ export function bothSides(fluid: Snapshot, { axis, at }: Mirror, across: readonl
   return out
 }
 
-/** The mesh and its image as one: the vertices on the cut are in both. */
-export function wholeMesh(mesh: Snapshot, { axis, at }: Mirror): Snapshot {
+/** The quads that are missing at the cut. Where the squares did not close there, a triangle of the half may be left out that
+ *  has a side on the cut: with its image it is one quad. Or a quad with a side on it. `solid` tells whether the model has a
+ *  surface at a place: an opening of the model stays open. */
+function atCut(quads: ArrayLike<number>, p: ArrayLike<number>, twin: Uint32Array, solid: (x: number, y: number, z: number, near: number) => boolean): number[] {
+  const V = twin.length, sides = new Set<number>(), onto = new Map<number, number>(), out: number[] = []
+  const to = (c: number): number => quads[(c & ~3) + ((c + 1) & 3)]
+  for (let c = 0; c < quads.length; c++) sides.add(quads[c] * V + to(c))
+  // The sides with nothing on them, except those on the cut itself: from vertex to vertex, as the squares go round.
+  for (let c = 0; c < quads.length; c++) {
+    const a = quads[c], b = to(c)
+    if (!sides.has(b * V + a) && !(twin[a] === a && twin[b] === b)) onto.set(a, b)
+  }
+  for (const [first, next] of onto) {
+    if (twin[first] !== first) continue
+    const last = onto.get(next) ?? -1, end = last >= 0 && twin[last] !== last ? onto.get(last) ?? -1 : last
+    if (end < 0 || end === first || twin[end] !== end) continue
+    const [x, y, z] = [0, 1, 2].map(q => (p[first * 3 + q] + p[end * 3 + q]) / 2)
+    if (!solid(x, y, z, 0.25 * Math.hypot(...[0, 1, 2].map(q => p[first * 3 + q] - p[end * 3 + q])))) continue
+    if (end === last) out.push(end, next, first, twin[next])
+    else out.push(end, last, next, first, first, twin[next], twin[last], end)
+  }
+  return out
+}
+
+/** The mesh and its image as one: the vertices on the cut are in both. `solid`: see atCut. */
+export function wholeMesh(mesh: Snapshot, { axis, at }: Mirror, solid: (x: number, y: number, z: number, near: number) => boolean = () => false): Snapshot {
   const middle = Math.fround(at), { points: p, quads } = mesh, V = p.length / 3, twin = new Uint32Array(V), from: number[] = []
   for (let v = 0; v < V; v++) { if (p[v * 3 + axis] === middle) twin[v] = v; else { twin[v] = V + from.length; from.push(v) } }
   const more = <A extends Float32Array | Uint8Array>(old: A, wide: number, turn: ((x: number) => number) | null): A => {
@@ -225,8 +249,9 @@ export function wholeMesh(mesh: Snapshot, { axis, at }: Mirror): Snapshot {
     if (l > 1e-3) for (let q = 0; q < 3; q++) normals[o + q] /= l
     else normals[o + axis] = mesh.normals[o + axis]
   }
-  const all = new Uint32Array(quads.length * 2)
+  const missing = atCut(quads, p, twin, solid), all = new Uint32Array(quads.length * 2 + missing.length)
   all.set(quads)
+  all.set(missing, quads.length * 2)
   for (let c = 0; c < quads.length; c++) all[quads.length + (c & ~3) + (3 - (c & 3))] = twin[quads[c]]
   return { points: more(p, 3, x => 2 * middle - x), normals, sizes: more(mesh.sizes, 1, null), axes: more(mesh.axes, 3, x => -x), kinds: more(mesh.kinds, 1, null), quads: all }
 }

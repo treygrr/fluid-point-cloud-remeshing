@@ -22,8 +22,12 @@ Five steps, one after the other (`src/ui/steps.ts`). Each has its own settings a
 
 Going back to a step takes away what the later ones made (`store.enter`), and a dialog says first what that is
 (`store.goTo`). The fluid from before the loops is kept in the engine (`Session.setAside`, `bringBack`), so going back from the
-face to the fluid gives those very spheres and their strokes. Strokes are kept as the events of the pointer, and
-`Session.replay` makes them again on a new fluid: they land where they were made, on other spheres.
+face to the fluid gives those very spheres and their strokes. The fluid from before the last Apply Loops is kept too: Cancel
+gives that one back. Strokes are kept as the events of the pointer, and `Session.replay` makes them again on a new fluid: they
+land where they were made, on other spheres.
+
+An error is a message and no state: what was there before it can be gone on with (`failed` in the store). A file takes the place
+of the model only once it could be read (`modelToken`), so one that is no model changes nothing, whatever is going on.
 
 ## 2. The fluid
 
@@ -92,7 +96,9 @@ Every knot of the film is a vertex and every square is a face, as they are (`dir
 
 If the squares do not close somewhere, the knots are put into the model's own surface as a triangle mesh and the
 triangles are paired into quads, the squares first (`join.ts`, `triangulate.ts`, `pair.ts`). That cannot change the
-surface, but it costs regular vertices, and it is done for the whole model.
+surface, but it costs regular vertices, and it is done for the whole model. With symmetry it can leave out a triangle of the
+half that has a side on the cut. With its image that is one quad, and it is put in where the model has a surface (`atCut` in
+`symmetry.ts`).
 
 The result is quads only. The info of the Retopologized view reports how much of it is the film as it was: Anchors bonded, Squares kept, Regular.
 
@@ -118,12 +124,14 @@ is rebuilt from the fluid as it is.
 - **Relax** (R, or Shift with Move). Surface tension acts on the spheres under the brush and on no others.
 - **Relax Passes** (a setting, default 4) happen once, when the simulation completes, not after a stroke: section 2.3.
 - Size (`[` and `]`) is on the screen, in pixels; Strength is the part of the way the spheres go.
-- Every stroke can be taken back and done again (Ctrl/Cmd+Z, with Shift to redo), 30 strokes deep.
+- Every stroke can be taken back and done again (Ctrl/Cmd+Z, with Shift to redo), 30 strokes deep. In the step Face Topology
+  so can every change of a loop, both kinds in the order in which they were made.
 - Next to the fluid, with Alt, and with the other buttons the pointer turns the view as always. Esc puts the brush down.
 - The brushes are there in the steps Fluid and Face Topology. Choosing one brings up the Fluid view. With symmetry a stroke
   acts on both sides.
 
-The page finds the sphere under the pointer itself (`viewport/picking.ts`: ray against the spheres), and sends the
+The page finds the sphere under the pointer itself (`viewport/picking.ts`: ray against the spheres; in a gap that a brush has
+drawn between them, the nearest), and sends the
 engine the strokes (`Session.brush`, `Session.history`).
 
 ## 6. The bake (`src/engine/bake/`)
@@ -165,6 +173,11 @@ From the landmarks come the loops of the nose and the mouth. An eye is the eyeba
 landmarks are off on large drawn eyes. Ears have no landmarks: an ear is what stands out in a picture of the side of the
 head, and both have to be found. The dots of the loops can be dragged.
 
+**Loops laid by hand** (`src/ui/face/ring.ts`, `viewport/loopInput.ts`). Where no face is found, or a part of it is missing, a
+press on the model lays a ring for the part, and a drag sets its size. The ring lies on what is seen of the model from the
+camera, so hair or a lid that is in front is what it lies on. With symmetry an eye or an ear gets its image, and a nose or a
+mouth lies over the middle.
+
 **In the plan** (`src/engine/remesh/loops.ts`, `plan.ts`). A loop is a row of squares on either side of a line: directions
 follow it and it is a whole number of sides long. Hard edges beside a loop make way for it. A few ways and sizes are
 tried, and the plan with the fewest flaws is kept. If flaws are left, the plan is made once more without the kind of
@@ -179,6 +192,14 @@ at. Each step brings up its own (a dot marks it), and so does what is made in it
 all views look from the same place; `Viewport.arrange` says what is drawn in which. The eye next to the tabs has the switches of
 the view that is shown, the info button its figures (`panels/results.ts`). What belongs to no view is in the Overview: the file, the
 triangles before and the quads after, times, what is worth another look, and the keys.
+
+**On a phone** the model has the screen, the buttons of the step and the brushes are below it, and the settings, the eye, the
+info and the Overview come up as sheets, one at a time (`Popover.vue`: `sheet`, `useSheet`). On its side the phone has all of that
+in a column on the right. One finger turns the model, or is the brush; two always move and zoom. So with a brush the first finger is
+held back until it is clear that it stays alone (`brushInput.ts`), and what it did is taken back if a second one comes soon after. A dot of a loop
+is taken from further away than with the mouse, but only when it is far enough from the next one to be told apart. A slider sets
+nothing until the finger goes sideways or is lifted, for it may be about to scroll (`fingerSlider.ts`). Tried in Chrome as a
+phone, not on a real one.
 
 ## 9. Code
 

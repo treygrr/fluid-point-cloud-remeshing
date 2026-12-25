@@ -209,9 +209,9 @@ export class EngineClient {
     })
   }
 
-  /** The fluid that was set aside is the fluid again. */
-  bringBack(): Promise<Brushed & { stats: Stats }> {
-    return this.request<Brushed & { stats: Stats }>(id => ({ type: 'bringBack', id }), (message, resolve) => {
+  /** The last fluid that was set aside is the fluid again, or the first. */
+  bringBack(first: boolean): Promise<Brushed & { stats: Stats }> {
+    return this.request<Brushed & { stats: Stats }>(id => ({ type: 'bringBack', id, first }), (message, resolve) => {
       if (message.type !== 'broughtBack') return false
       resolve({ mesh: message.mesh, stats: message.stats, undo: message.undo, redo: message.redo })
       return true

@@ -141,10 +141,11 @@ export interface Session {
   history(step: -1 | 1): Brushed
   /** Brush events that were made on another fluid of this model, once more on this one. Null when there are none. */
   replay(events: readonly BrushEvent[]): Brushed | null
-  /** Keeps the fluid at rest as it is, with its strokes, while others are simulated. Throws when there is none. */
+  /** Keeps the fluid at rest as it is, with its strokes, while others are simulated. Two are kept: the first one that was
+   *  set aside, and the last. Throws when there is none. */
   setAside(): void
-  /** The fluid that was set aside is the fluid again. Throws when there is none. */
-  bringBack(): Brushed & { stats: Stats }
+  /** The last fluid that was set aside is the fluid again, or the first, and then no other is kept. Throws when there is none. */
+  bringBack(first?: boolean): Brushed & { stats: Stats }
   /** The fluid of the last run, and the mesh if it has been rebuilt since. */
   current(): { fluid: Snapshot; mesh: Snapshot | null; stats: Stats } | null
   /** What the model is painted with. A picture goes to its place in the list; those sent before stay. */

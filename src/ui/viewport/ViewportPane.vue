@@ -6,7 +6,8 @@ import Icon from '../Icon.vue'
 import InfoPanel from '../panels/InfoPanel.vue'
 import SymmetryQuestion from '../panels/SymmetryQuestion.vue'
 import ViewPanel from '../panels/ViewPanel.vue'
-import Popover from '../Popover.vue'
+import { fingerSlider } from '../fingerSlider'
+import Popover, { sheet } from '../Popover.vue'
 import { VIEWS, infoOf, labelOf } from '../steps'
 import { BRUSH_SIZE, BRUSH_STRENGTH, useAppStore, useBrushStore, useViewStore } from '../store'
 import type { Tool } from '../store'
@@ -31,6 +32,11 @@ const TOOLS: readonly { tool: Tool; label: string; key: string; title: string }[
     title: 'Lets surface tension even out the bubbles under the brush. Hold Shift to move instead.' },
 ]
 
+/** Takes the last change back, or does it again, and shows it: the strokes are seen on the fluid alone. */
+function takeBack(change: typeof store.undo): void {
+  if (change() === 'stroke') view.shown = 'fluid'
+}
+
 function onKey(event: KeyboardEvent): void {
   const target = event.target
   if (store.warning) return
@@ -39,8 +45,7 @@ function onKey(event: KeyboardEvent): void {
   const key = event.key.toLowerCase()
   if ((event.ctrlKey || event.metaKey) && !event.altKey && (key === 'z' || key === 'y')) {
     event.preventDefault()
-    if (key === 'y' || event.shiftKey) store.redo()
-    else store.undo()
+    takeBack(key === 'y' || event.shiftKey ? store.redo : store.undo)
     return
   }
   if (event.ctrlKey || event.metaKey || event.altKey) return
@@ -57,6 +62,11 @@ function onKey(event: KeyboardEvent): void {
 let detachBrush: (() => void) | undefined, detachLoops: (() => void) | undefined
 /** A brush is chosen and there is a fluid to use it on. */
 const brushing = computed(() => brush.tool !== 'orbit' && store.canBrush)
+/** On a phone the brushes stay where they are while the fluid is simulated again: the view would jump. */
+const tools = computed(() => store.canBrush || (store.fluid !== null && (store.step === 'fluid' || store.step === 'face')))
+/** The size of the brush is being set: nothing hovers on a phone, so it is shown in the middle of the view. */
+const sizing = ref(false)
+const sizeSlider = fingerSlider(() => brush.size, to => { sizing.value = true; brush.size = to }), strengthSlider = fingerSlider(() => brush.strength, to => { brush.strength = to })
 /** The points of the loops can be taken: not while a brush is. */
 const adjusting = computed(() => store.adjusting && brush.tool === 'orbit')
 
@@ -126,42 +136,50 @@ defineExpose({ viewport })
     <div class="tabbar">
       <ViewTabs />
       <span class="gap" />
-      <button class="btn round" aria-label="Show the whole model" title="Show the whole model (Home)" data-action="frame" :disabled="!store.source" @click="viewport?.frame()"><Icon name="frame" /></button>
-      <Popover :key="`eye-${view.shown}`" :title="`Show in ${labelOf(view.shown)}`" icon="eye" action="show"><ViewPanel :view="view.shown" /></Popover>
-      <Popover :key="`info-${view.shown}`" :title="`${labelOf(view.shown)} Info`" icon="info" action="info"><InfoPanel :view="view.shown" /></Popover>
+      <button class="btn round frame" aria-label="Show the whole model" title="Show the whole model (Home)" data-action="frame" :disabled="!store.source" @click="viewport?.frame()"><Icon name="frame" /></button>
+      <Popover :title="`Show in ${labelOf(view.shown)}`" icon="eye" action="show"><ViewPanel :view="view.shown" /></Popover>
+      <Popover :title="`${labelOf(view.shown)} Info`" icon="info" action="info"><InfoPanel :view="view.shown" /></Popover>
     </div>
 
-    <div v-if="store.canBrush" class="tools" data-role="tools">
+    <div v-if="tools" class="tools" :class="{ idle: !store.canBrush, under: sheet === 'settings' }" data-role="tools">
       <span class="segmented" role="group" aria-label="Tool">
         <button
           v-for="t in TOOLS" :key="t.tool" class="btn" :class="{ on: brush.tool === t.tool }" :aria-pressed="brush.tool === t.tool"
-          :data-action="`tool-${t.tool}`" :title="`${t.title} (${t.key})`" @click="brush.tool = t.tool"
+          :disabled="!store.canBrush" :data-action="`tool-${t.tool}`" :title="`${t.title} (${t.key})`" @click="brush.tool = t.tool"
         >{{ t.label }}</button>
       </span>
-      <template v-if="brushing">
+      <template v-if="brush.tool !== 'orbit'">
         <label class="slide" title="How large the brush is on the screen. [ and ] make it smaller and larger.">
           Size
-          <input v-model.number="brush.size" type="range" :min="BRUSH_SIZE.least" :max="BRUSH_SIZE.most" step="1" data-role="brush-size">
+          <input
+            :value="brush.size" type="range" :min="BRUSH_SIZE.least" :max="BRUSH_SIZE.most" step="1" data-role="brush-size"
+            :style="{ '--at': (brush.size - BRUSH_SIZE.least) / (BRUSH_SIZE.most - BRUSH_SIZE.least) }" @change="sizing = false" v-on="sizeSlider"
+          >
         </label>
         <label class="slide" title="How much of the way the bubbles go.">
           Strength
-          <input v-model.number="brush.strength" type="range" :min="BRUSH_STRENGTH.least" :max="BRUSH_STRENGTH.most" step="0.05" data-role="brush-strength">
+          <input
+            :value="brush.strength" type="range" :min="BRUSH_STRENGTH.least" :max="BRUSH_STRENGTH.most" step="0.05" data-role="brush-strength"
+            :style="{ '--at': (brush.strength - BRUSH_STRENGTH.least) / (BRUSH_STRENGTH.most - BRUSH_STRENGTH.least) }" v-on="strengthSlider"
+          >
         </label>
       </template>
-      <template v-if="store.undoCount > 0 || store.redoCount > 0 || brushing">
-        <button class="btn round" aria-label="Undo" data-action="undo" :disabled="store.undoCount === 0" title="Takes the last brush stroke back (Ctrl+Z, Cmd+Z)" @click="store.undo()"><Icon name="undo" /></button>
-        <button class="btn round" aria-label="Redo" data-action="redo" :disabled="store.redoCount === 0" title="Does the stroke again (Shift+Ctrl+Z, Shift+Cmd+Z)" @click="store.redo()"><Icon name="redo" /></button>
+      <template v-if="store.changed || brush.tool !== 'orbit'">
+        <button class="btn round" aria-label="Undo" data-action="undo" :disabled="!store.canUndo" title="Takes the last brush stroke, or change of a loop, back (Ctrl+Z, Cmd+Z)" @click="takeBack(store.undo)"><Icon name="undo" /></button>
+        <button class="btn round" aria-label="Redo" data-action="redo" :disabled="!store.canRedo" title="Does it again (Shift+Ctrl+Z, Shift+Cmd+Z)" @click="takeBack(store.redo)"><Icon name="redo" /></button>
       </template>
     </div>
 
     <div class="stage">
       <div ref="host" class="host" data-role="viewport" />
+      <i v-if="sizing" class="sized" :style="{ width: `${2 * brush.size}px` }" />
       <i v-if="busy" class="track"><i :style="{ width: `${store.progress.fraction * 100}%` }" /></i>
       <p v-if="failure" class="empty">{{ failure }}</p>
       <p v-else-if="!store.source && !busy" class="empty">
-        <b>Drop a model here</b>OBJ, STL, PLY, GLB, GLTF or FBX. Or try a sample.
+        <b><span class="mouse">Drop a model here</span><span class="touch">No model yet</span></b>OBJ, STL, PLY, GLB, GLTF or FBX. Or try a sample.
+        <button class="btn big samples" data-action="samples" @click="sheet = 'settings'">Samples</button>
       </p>
-      <p v-else-if="hint" class="hint">{{ hint }}</p>
+      <p v-else-if="hint && sheet !== 'settings'" class="hint">{{ hint }}</p>
       <div v-if="store.error" class="error" role="alert">
         <span>{{ store.error }}</span>
         <button class="btn small" @click="store.dismissError()">Close</button>
@@ -170,8 +188,9 @@ defineExpose({ viewport })
         <span>{{ store.notice }}</span>
         <button class="btn small" @click="store.notice = null">Close</button>
       </div>
-      <SymmetryQuestion v-if="store.asking && !failure" />
-      <FaceQuestion v-if="store.step === 'face' && store.status === 'done' && (store.placing !== null || (store.face === 'none' && store.loops.length === 0))" />
+      <!-- On a phone there is no room for the model, a question and the settings. -->
+      <SymmetryQuestion v-if="store.asking && !failure" v-show="sheet !== 'settings'" />
+      <FaceQuestion v-if="store.step === 'face' && store.status === 'done' && (store.placing !== null || store.laying || (store.face === 'none' && store.loops.length === 0))" v-show="sheet !== 'settings'" />
     </div>
   </main>
 </template>
@@ -183,7 +202,7 @@ defineExpose({ viewport })
 .gap { flex: 1; }
 .slide { display: inline-flex; align-items: center; gap: 6px; color: var(--text-dim); white-space: nowrap; }
 .slide input { width: 92px; }
-.stage { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
+.stage { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; background: var(--bg); }
 .host { position: absolute; inset: 0; }
 .host :deep(canvas) { display: block; touch-action: none; }
 .track { position: absolute; inset: 0 0 auto; height: 3px; background: var(--field); }
@@ -195,5 +214,46 @@ defineExpose({ viewport })
 .error { position: absolute; left: 50%; top: 16px; z-index: 3; transform: translateX(-50%); display: flex; align-items: center;
   gap: 12px; width: max-content; max-width: calc(100% - 32px); padding: 8px 10px 8px 12px; background: #4a2522;
   border: 1px solid var(--bad); border-radius: 5px; user-select: text; -webkit-user-select: text; }
+.error span { min-width: 0; overflow-wrap: anywhere; }
+.error .btn { flex: none; }
 .notice { background: var(--panel-raised); border-color: var(--warn); max-width: min(620px, calc(100% - 32px)); line-height: 1.45; }
+.tools.idle, .samples, .sized { display: none; }
+@media (pointer: coarse) {
+  .tabbar { height: 45px; }
+  .frame { background: none; border-color: transparent; }
+  .tools { padding: 6px 10px; }
+  .slide { order: 1; }
+  .sized { position: absolute; left: 50%; top: 50%; z-index: 2; display: block; aspect-ratio: 1; border: 2.5px solid #fff; border-radius: 50%; box-shadow: 0 0 0 1.5px #10141a88, inset 0 0 0 1.5px #10141a88; transform: translate(-50%, -50%); pointer-events: none; }
+}
+@media (max-width: 760px), (max-height: 500px) {
+  .tabbar { position: relative; gap: 0; height: 45px; padding: 0 4px 0 0; }
+  /* On the view itself, so that there is room for the tabs. */
+  .frame { position: absolute; top: calc(100% + 8px); right: 8px; z-index: 2; background: #2c313bcc; border-color: var(--line); }
+  /* The brushes are down where the thumb is, over the buttons of the step. */
+  .tools, .tools.idle { order: 1; display: flex; gap: 6px 10px; padding: 8px; border: 0; border-top: 1px solid var(--line); }
+  .tools.under { display: none; }
+  .segmented { flex: 1 1 calc(100% - 108px); }        /* beside undo and redo: the sliders go below */
+  .segmented .btn { flex: 1; }
+  .slide { flex: 1 1 calc(50% - 5px); order: 1; }
+  .slide input { flex: 1; width: 0; }
+  .stage { display: flex; flex-direction: column; }
+  .host { position: relative; inset: auto; flex: 1; min-width: 0; min-height: 0; }
+  .samples { display: inline-flex; margin-top: 10px; color: var(--text); pointer-events: auto; }
+}
+/* The sliders are as high as a finger, and look lower. */
+@media (pointer: coarse) and (max-width: 760px), (pointer: coarse) and (max-height: 500px) {
+  .tools { row-gap: 0; }
+  .slide { margin-bottom: -8px; }
+}
+@media (max-height: 500px) and (orientation: landscape) {
+  .pane { display: contents; }
+  .tabbar { grid-area: tabs; }
+  .stage { grid-area: stage; flex-direction: row; border-right: 1px solid var(--line); }
+  .tools, .tools.idle { grid-area: panel; align-self: end; width: 0; min-width: 100%; max-height: 100%; border: 0; overflow-y: auto; }
+  .slide, .segmented { flex-basis: 100%; }
+  /* Where the column is too low for all of it, the sliders are what is scrolled to. */
+  .segmented { order: -2; }
+  .slide { margin: 0; }
+  .tools > .btn { flex: 1; order: -1; margin-top: 8px; border-radius: 5px; }
+}
 </style>
