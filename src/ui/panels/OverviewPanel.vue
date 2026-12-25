@@ -4,6 +4,7 @@ import { computed } from 'vue'
 import { PARTS } from '../face/outlines'
 import { count, milliseconds, percent } from '../format'
 import { useAppStore } from '../store'
+import SourceLink from '../SourceLink.vue'
 import Facts from './Facts.vue'
 import { NONE } from './results'
 import type { ResultSection } from './results'
@@ -62,6 +63,7 @@ const KEYS = [['1 to 4', 'The views'], ['Home', 'The whole model'], ['G, R', 'Mo
       <h3>Keys</h3>
       <dl class="facts"><div v-for="[key, what] in KEYS" :key="key"><dt>{{ what }}</dt><dd>{{ key }}</dd></div></dl>
     </section>
+    <SourceLink class="code" label="Source Code on GitHub" />
   </div>
 </template>
 
@@ -70,4 +72,7 @@ const KEYS = [['1 to 4', 'The views'], ['Home', 'The whole model'], ['G, R', 'Mo
 .keys { margin-top: 11px; }
 h3 { margin-bottom: 2px; font-size: 12px; font-weight: 600; }
 @media (pointer: coarse) { .keys { display: none; } }
+/* Only where the bar has no room for it. */
+.code { display: none; }
+@media (max-width: 359px) { .code { display: flex; width: 100%; margin-top: 12px; } }
 </style>

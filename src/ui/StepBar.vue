@@ -4,6 +4,7 @@ import { computed } from 'vue'
 import OverviewPanel from './panels/OverviewPanel.vue'
 import Icon from './Icon.vue'
 import Popover from './Popover.vue'
+import SourceLink from './SourceLink.vue'
 import { STEPS, at } from './steps'
 import { useAppStore } from './store'
 
@@ -20,6 +21,7 @@ const now = computed(() => at(store.step))
       ><i><Icon v-if="i < now" name="check" /><template v-else>{{ i + 1 }}</template></i><span class="word">{{ s.label }}</span></button>
     </nav>
     <Popover title="Overview" label="Overview" icon="overview" action="overview" help="The model, what became of it, and how long it took."><OverviewPanel /></Popover>
+    <SourceLink class="code" />
   </header>
 </template>
 
@@ -42,6 +44,7 @@ const now = computed(() => at(store.step))
 /* A phone: circles, and the name of the step that is worked on. Upright it is under its circle. */
 @media (max-width: 760px) {
   .bar { gap: 6px; padding: 0 8px; }
+  .code { margin-left: -6px; }
   .step { justify-content: center; min-width: 44px; padding: 0 6px; }
   .step.on { background: none; }
   .step:not(.on) .word { display: none; }
@@ -55,4 +58,6 @@ const now = computed(() => at(store.step))
   .step + .step::before { right: calc(50% + 19px); left: calc(19px - 50%); top: 19.5px; width: auto; margin: 0; }
   .step .word { position: absolute; bottom: 4px; font-size: 12px; }
 }
+/* No room beside five steps: it is in the Overview. */
+@media (max-width: 359px) { .code { display: none; } }
 </style>
