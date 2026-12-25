@@ -11,6 +11,11 @@ export function installTestHooks(store: AppStore, viewport: () => Viewport | nul
     },
     loadSample: name => store.loadSample(name),
     setParams: partial => store.setParams(partial),
+    async setSymmetry(on, plane) {
+      if (plane) store.choosePlane(plane)
+      await store.setSymmetry(on)
+    },
+    face: () => ({ state: store.face, loops: store.loops.map(({ name, points }) => ({ name, points })) }),
     run: () => store.run(),
     rebuild: () => store.rebuild(),
     async bake(settings) {

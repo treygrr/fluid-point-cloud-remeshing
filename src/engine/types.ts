@@ -19,6 +19,15 @@ export interface Params {
 /** `skin`: what the file has for its triangles besides their places; for baking only. */
 export interface SourceInput { name: string; positions: Float32Array; indices: Uint32Array; skin?: Skin }
 
+/** A line over the surface that the squares have to go along, as around an eye: xyz of its points in their order. The
+ *  first loops are the ones that matter most: a later one makes way where there is no room for both. */
+export interface Loop { name: string; closed: boolean; points: Float32Array }
+
+/** A plane across an axis of the model, and the side of it that is kept: 1 where the numbers are larger. */
+export interface Mirror { axis: 0 | 1 | 2; at: number; side: 1 | -1 }
+/** The plane that a model is most alike on both sides of. `off`: how unlike it is all the same, percent of D. */
+export interface MirrorGuess { axis: 0 | 1 | 2; at: number; off: number }
+
 export interface SourceInfo {
   name: string
   triangles: number; vertices: number
@@ -26,6 +35,8 @@ export interface SourceInfo {
   diagonal: number; area: number
   closed: boolean; boundaryEdges: number; components: number
   prepareMs: number
+  /** Where it could be made the same on both sides: a plane across every axis, the best first. */
+  symmetry?: MirrorGuess[]
 }
 
 /** Points with what belongs to each: the spheres of the fluid, or the vertices of the rebuilt mesh.
@@ -66,6 +77,7 @@ export interface Stats {
   travelMean: number         // start to rest, mean over the spheres, in sides of a square
   added: number              // spheres that were made for a place in the film with no loose sphere near it
   dropped: number            // spheres that no place in the film was left for
+  loops: number              // of the loops that were given, those that the squares go along
   relaxed: number            // passes of Relax over the whole film after the simulation was complete
   connected: number          // share of the spheres with a sphere or a hard line on all four sides, 0 to 1
   msFields: number; msFluid: number
@@ -111,6 +123,11 @@ export interface Brushed { mesh: Snapshot; undo: number; redo: number
 
 export interface Session {
   loadSource(input: SourceInput, onProgress?: (stage: string, fraction: number) => void): Promise<SourceInfo>
+  /** Makes the model the same on both sides of a plane: what is on the side that is kept, and that in the mirror. Null:
+   *  the model as it was loaded. Forgets the fluid. Returns the model as it now is. */
+  setSymmetry(mirror: Mirror | null, onProgress?: (stage: string, fraction: number) => void): Promise<{ info: SourceInfo; shape: SourceInput }>
+  /** The lines that the squares go along from the next run on. */
+  setLoops(loops: Loop[]): void
   /** Simulates the fluid: the spheres start on vertices of the model and surface tension draws them into a film of
    *  squares that meet at their anchors. Every round gives a snapshot of the spheres; the final one has the anchors. */
   run(params: Params, signal?: { cancelled: boolean }): AsyncGenerator<RunEvent>

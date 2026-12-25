@@ -65,7 +65,7 @@ async function exportObj(): Promise<void> {
       <input v-model="store.autoRun" type="checkbox" data-role="auto-run">Auto Run
     </label>
     <button
-      class="btn primary run" data-action="run" :disabled="!store.source || store.status === 'loading' || store.status === 'rebuilding' || store.status === 'baking'"
+      class="btn primary run" data-action="run" :disabled="!store.source || store.asking || store.status === 'loading' || store.status === 'rebuilding' || store.status === 'baking'"
       title="Simulates the fluid: the spheres start on vertices of the model, and surface tension draws them into a film of squares that meet at their anchors."
       @click="store.runQuietly()"
     >Simulate</button>

@@ -2,11 +2,12 @@
 // handed, and knows nothing of the store.
 import {
   BufferAttribute, BufferGeometry, Color, DirectionalLight, DoubleSide, HemisphereLight, LineBasicMaterial, LineSegments,
-  Mesh, MeshStandardMaterial, MOUSE, PerspectiveCamera, Raycaster, Scene, Vector2, Vector3, WebGLRenderer,
+  Mesh, MeshBasicMaterial, MeshStandardMaterial, MOUSE, PerspectiveCamera, PlaneGeometry, Raycaster, Scene, Vector2, Vector3, Vector4, WebGLRenderer,
 } from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import type { Baked } from '../../engine/bake/types'
-import type { Snapshot, SourceInfo, SourceInput, Vec3 } from '../../engine/types'
+import type { Mirror, Snapshot, SourceInfo, SourceInput, Vec3 } from '../../engine/types'
+import type { FaceLoop } from '../face/outlines'
 import { DEFAULT_VIEW } from '../store'
 import type { Look, ViewSettings } from '../store'
 import { BakedLayer } from './baked'
@@ -16,7 +17,8 @@ import { BrushRing } from './brushRing'
 import { pickSphere, type Pick } from './picking'
 import { Quads, quadEdges } from './quads'
 import { smoothTriangles } from './smooth'
-import { changeShader, nearer } from './shaders'
+import { LoopLayer } from './loops'
+import { changeShader, dimmedBeyond, nearer } from './shaders'
 import { Spheres, meanSide } from './spheres'
 
 const BACKGROUND = 0x1a1d23
@@ -31,6 +33,11 @@ const QUADS_NEARER = 0.25
 const MODEL_FURTHER = 0.75
 /** The squares of the fluid lie on the model: they are drawn this much nearer to the eye, as a part of their side. */
 const FLUID_NEARER = 0.12
+/** The loops of a face lie this much nearer to the eye, as a part of the size of the model: they go straight from point to
+ *  point, and the surface between those is round. */
+const LOOPS_NEARER = 0.012
+/** A plane that nothing lies beyond. */
+const NOWHERE = [0, 0, 0, -1] as const
 /** The line of the brush ring, in pixels of the window. */
 const RING_WIDTH = 2.5
 
@@ -60,6 +67,12 @@ export class Viewport {
   private readonly baked: BakedLayer
   private readonly spheres = new Spheres(this.fluidNearer, FOV)
   private readonly ring = new BrushRing()
+  private readonly loopsNearer = { value: 0 }
+  readonly loops = new LoopLayer(this.loopsNearer)
+  private adjusting = false        // the loops are adjusted: they are shown whatever else is
+  private readonly dimPlane = { value: new Vector4(...NOWHERE) }
+  /** The plane of the symmetry, while it is chosen. */
+  private readonly middle = new Mesh(new PlaneGeometry(1, 1), new MeshBasicMaterial({ color: 0xf0913a, transparent: true, opacity: 0.2, side: DoubleSide, depthWrite: false }))
   private readonly raycaster = new Raycaster()
   private brushing = false         // a brush is chosen: the fluid stays shown on a rebuilt mesh
   private readonly observer: ResizeObserver
@@ -92,14 +105,16 @@ export class Viewport {
     this.plain = changeShader(new MeshStandardMaterial({
       color: 0x8d949f, roughness: 0.8, metalness: 0, flatShading: true, side: DoubleSide,
       polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2,
-    }), nearer(this.modelNearer))
+    }), nearer(this.modelNearer), dimmedBeyond(this.dimPlane))
     this.model = new Mesh(new BufferGeometry(), this.plain)
     this.model.visible = false
     this.modelEdges.visible = this.modelEdges.frustumCulled = false
     this.baked = new BakedLayer(this.meshNearer, Math.min(8, this.renderer.capabilities.getMaxAnisotropy()))
     this.quads.object.renderOrder = this.baked.object.renderOrder = 1
     this.spheres.object.renderOrder = 2
-    this.scene.add(this.model, this.modelEdges, this.quads.object, this.baked.object, this.spheres.object, this.ring.object)
+    this.scene.add(this.model, this.modelEdges, this.quads.object, this.baked.object, this.spheres.object, this.ring.object, this.loops.object, this.middle)
+    this.middle.visible = false
+    this.middle.renderOrder = 5
 
     this.controls = new OrbitControls(this.camera, this.canvas)
     this.controls.zoomToCursor = true
@@ -111,8 +126,9 @@ export class Viewport {
     this.resize()
   }
 
-  /** `mesh` is kept and drawn from as it is. Frames the camera on the model. */
+  /** `mesh` is kept and drawn from as it is. Frames the camera on the model, unless it is the one before made another. */
   setSource(mesh: SourceInput | null, info: SourceInfo | null, coat: Coat | null): void {
+    const same = mesh !== null && info !== null && this.sourceMesh !== null && this.source?.symmetry === info.symmetry && info.symmetry !== undefined
     this.coat = coat
     this.source = info
     this.sourceMesh = mesh && info ? mesh : null
@@ -123,11 +139,43 @@ export class Viewport {
       let most = 0
       for (let i = 0; i < p.length; i += 3) most = Math.max(most, (p[i] - x) ** 2 + (p[i + 1] - y) ** 2 + (p[i + 2] - z) ** 2)
       this.radius = Math.sqrt(most)
+      this.loopsNearer.value = LOOPS_NEARER * info.diagonal
+    }
+    if (mesh && info && !same) {
       this.camera.position.set(0.55, 0.4, 1)
       this.controls.target.set(0, 0, 0)
       this.frame()
     }
     this.show()
+  }
+
+  /** Shows where the model would be made symmetrical, and darkens the side that would go; null ends that. */
+  setMiddle(plane: Mirror | null): void {
+    this.middle.visible = plane !== null && this.source !== null
+    this.dimPlane.value.set(...NOWHERE)
+    if (plane && this.source) {
+      const { axis, at, side } = plane, size = this.source.diagonal * 0.95, normal: Vec3 = [0, 0, 0]
+      normal[axis] = side
+      this.dimPlane.value.set(...normal, side * at)
+      this.middle.position.set(...centreOf(this.source)).setComponent(axis, at)
+      this.middle.rotation.set(axis === 1 ? Math.PI / 2 : 0, axis === 0 ? Math.PI / 2 : 0, 0)
+      this.middle.scale.set(size, size, 1)
+    }
+    this.requestRender()
+  }
+
+  /** The loops of the face, and whether their points can be taken. */
+  setLoops(loops: readonly FaceLoop[], adjusting: boolean): void {
+    this.loops.set(loops)
+    this.adjusting = adjusting
+    this.show()
+  }
+
+  /** The place on the model under a place of the window. */
+  pickModel(clientX: number, clientY: number): Vec3 | null {
+    if (!this.model.visible || !this.aimAt(clientX, clientY)) return null
+    const hit = this.raycaster.intersectObject(this.model, false)[0]
+    return hit ? hit.point.toArray() as Vec3 : null
   }
 
   /** What the model that is loaded is painted with, when that has changed. */
@@ -194,13 +242,19 @@ export class Viewport {
   /** The sphere of the fluid under a place of the window, if the fluid is shown and one is there. */
   pick(clientX: number, clientY: number): Pick | null {
     if (!this.fluid || !this.spheres.object.visible) return null
+    if (!this.aimAt(clientX, clientY)) return null
+    const { origin, direction } = this.raycaster.ray
+    return pickSphere(this.fluid, origin.x, origin.y, origin.z, direction.x, direction.y, direction.z)
+  }
+
+  /** Points the raycaster through a place of the window. */
+  private aimAt(clientX: number, clientY: number): boolean {
     const box = this.canvas.getBoundingClientRect()
-    if (!(box.width > 0 && box.height > 0)) return null
+    if (!(box.width > 0 && box.height > 0)) return false
     const at = new Vector2(((clientX - box.left) / box.width) * 2 - 1, 1 - ((clientY - box.top) / box.height) * 2)
     this.camera.updateMatrixWorld()
     this.raycaster.setFromCamera(at, this.camera)
-    const { origin, direction } = this.raycaster.ray
-    return pickSphere(this.fluid, origin.x, origin.y, origin.z, direction.x, direction.y, direction.z)
+    return true
   }
 
   /** Model units per pixel of the window, at the depth of a point. */
@@ -263,7 +317,7 @@ export class Viewport {
     if (!mesh || shown === this.modelShown) return
     this.modelShown = shown
     disposeCoat(this.coated)
-    this.coated = coat ? coatMaterials(coat, this.modelNearer, Math.min(8, this.renderer.capabilities.getMaxAnisotropy()), !smooth) : []
+    this.coated = coat ? coatMaterials(coat, this.modelNearer, Math.min(8, this.renderer.capabilities.getMaxAnisotropy()), !smooth, dimmedBeyond(this.dimPlane)) : []
     this.model.material = coat ? this.coated : this.plain
     if (coat) {
       this.model.geometry.dispose()
@@ -306,15 +360,18 @@ export class Viewport {
       && (!quads || view.fluidOnMesh || this.brushing)
     // Baked, the mesh has all that the original has: that one would only come through it.
     const baked = quads && view.quads && this.baked.shows
-    this.model.visible = this.source !== null && view.source && !baked
+    // Loops that are adjusted are seen on the model, whatever has been made of it since.
+    this.model.visible = this.source !== null && ((view.source && !baked) || this.adjusting)
+    this.loops.object.visible = this.loops.some && this.source !== null && (this.adjusting || (view.original && view.loops && !quads))
+    this.loops.setHandles(this.adjusting, this.renderer.getPixelRatio())
     if (this.model.visible) this.shadeModel()
     this.modelEdges.visible = this.source !== null && view.sourceEdges
     if (this.modelEdges.visible) this.makeModelEdges()
     this.modelEdges.material.color.set(view.source ? MODEL_EDGE.on : MODEL_EDGE.bare)
-    this.quads.object.visible = quads
-    this.baked.object.visible = baked
+    this.quads.object.visible = quads && !this.adjusting
+    this.baked.object.visible = baked && !this.adjusting
     this.quads.show(view.quads && !baked, view.edges && (!baked || view.bakedEdges), !view.quads && !view.source)
-    this.spheres.object.visible = fluid
+    this.spheres.object.visible = fluid && !this.adjusting
     this.spheres.show(view.spheres, view.squares, view.anchors, view.links)
     this.meshNearer.value = quads ? QUADS_NEARER * this.meshSide : 0
     this.modelNearer.value = quads && view.quads ? -MODEL_FURTHER * this.meshSide : 0
@@ -365,6 +422,9 @@ export class Viewport {
     this.baked.dispose()
     this.spheres.dispose()
     this.ring.dispose()
+    this.loops.dispose()
+    this.middle.geometry.dispose()
+    this.middle.material.dispose()
     this.renderer.dispose()
     this.canvas.remove()
   }

@@ -100,8 +100,11 @@ export function turnsAround(m: PlanMesh, turn: Int32Array): Uint8Array {
   return around
 }
 
-/** `guide`: xyz per triangle, the direction that is read from the model there. `side`: the side of a square. */
-export function planField(m: PlanMesh, guide: Float64Array, side: number, firm: Float32Array | null = null): PlanField {
+/** `guide`: xyz per triangle, the direction that is read from the model there. `side`: the side of a square. `firm`: per
+ *  triangle, how firmly it keeps to that. `wall`: per vertex, 1 on a loop: what turns the directions inside of one does
+ *  not cancel out with what is outside, or there would be no rings around it. `pair`: how many sides apart two opposite
+ *  turns may be to be taken away. */
+export function planField(m: PlanMesh, guide: Float64Array, side: number, firm: Float32Array | null = null, wall: Uint8Array | null = null, pair: number = PF.PAIR): PlanField {
   const { T, tv, op, pos } = m
   // ---- Normals at the size of a square, and a frame on each.
   const perSide = Math.max(1, side / Math.max(m.edge, 1e-300))
@@ -234,7 +237,7 @@ export function planField(m: PlanMesh, guide: Float64Array, side: number, firm: 
   counts.smooth = count(around)
 
   // ---- Pairs of opposite turns that lie near together are taken away, nearest first.
-  const fans = fansOf(m), reach = Math.max(1, Math.round(PF.PAIR * perSide))
+  const fans = fansOf(m), reach = Math.max(1, Math.round(pair * perSide))
   const cornerTo = (a: number, b: number): number => {
     for (let k = fans.start[a]; k < fans.start[a + 1]; k++) if (fans.to[k] === b) return fans.corner[k]
     return -1
@@ -254,7 +257,7 @@ export function planField(m: PlanMesh, guide: Float64Array, side: number, firm: 
       if (dist[x] >= reach) continue
       for (let k = fans.start[x]; k < fans.start[x + 1]; k++) {
         const y = fans.to[k]
-        if (dist[y] >= 0) continue
+        if (dist[y] >= 0 || wall?.[y]) continue
         dist[y] = dist[x] + 1; from[y] = x
         queue[touched++] = y
       }

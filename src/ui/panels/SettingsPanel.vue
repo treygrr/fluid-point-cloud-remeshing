@@ -6,6 +6,7 @@ import { PARAM_GROUPS, metaOf, paramDisabled } from '../params'
 import type { ParamKey } from '../params'
 import { useAppStore } from '../store'
 import NumberControl from './NumberControl.vue'
+import ShapePanel from './ShapePanel.vue'
 
 const store = useAppStore()
 
@@ -18,6 +19,7 @@ const disabled = (key: ParamKey): boolean => paramDisabled(key, store.params)
 
 <template>
   <div class="settings">
+    <ShapePanel />
     <details v-for="(group, at) in groups" :key="group.id" class="group" open>
       <summary>{{ group.title }}</summary>
       <template v-for="{ key, meta } in group.fields" :key="key">

@@ -75,7 +75,7 @@ export const PARAM_META: ParamMeta = {
 /** Stats with every figure at nothing: for a result that has none yet, for tests and for fakes. */
 export const ZERO_STATS: Stats = {
   spheres: 0, loose: 0, rounds: 0, ms: 0, stopped: 'settled',
-  candidates: 0, filled: 0, typicalEdge: 0, holds: 0, restMove: 0, travelMean: 0, added: 0, dropped: 0, relaxed: 0, connected: 0,
+  candidates: 0, filled: 0, typicalEdge: 0, holds: 0, restMove: 0, travelMean: 0, added: 0, dropped: 0, loops: 0, relaxed: 0, connected: 0,
   msFields: 0, msFluid: 0,
   bonded: 0, whole: 0, vertices: 0, quads: 0, regular: 0, sineMean: 0, weak: 0, folded: 0, distMax: 0, msRebuild: 0,
 }

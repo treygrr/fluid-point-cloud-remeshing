@@ -7,6 +7,7 @@ import type { Farm } from '../engine/bake/bake'
 import { createSession } from '../engine/pipeline'
 import type { Session, Snapshot } from '../engine/types'
 import { WorkerFarm } from './farm'
+import { buffersOf } from './protocol'
 import type { FromWorker, ToWorker } from './protocol'
 
 type Post = (message: FromWorker, transfer: Transferable[]) => void
@@ -90,6 +91,21 @@ export function serveSession(session: Session, post: Post, farm?: Farm): (messag
             post({ type: 'progress', id, stage, fraction }, [])
           })
           post({ type: 'sourceReady', id, info }, [])
+        })
+        break
+      case 'symmetry':
+        cancelRun()
+        enqueue(id, async () => {
+          const { info, shape } = await session.setSymmetry(message.mirror, (stage, fraction) => {
+            post({ type: 'progress', id, stage, fraction }, [])
+          })
+          post({ type: 'symmetric', id, info, shape }, buffersOf(shape))
+        })
+        break
+      case 'loops':
+        enqueue(id, () => {
+          session.setLoops(message.loops)
+          post({ type: 'looped', id }, [])
         })
         break
       case 'run': {

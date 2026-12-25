@@ -1,6 +1,7 @@
 // The page's side of the protocol: starts the worker, pairs replies with requests (docs/DESIGN.md, section 3).
 import type { Baked, BakeSettings, Material, Picture } from '../engine/bake/types'
-import type { BrushEvent, Brushed, Params, Snapshot, SourceInfo, SourceInput, Stats } from '../engine/types'
+import type { BrushEvent, Brushed, Loop, Mirror, Params, Snapshot, SourceInfo, SourceInput, Stats } from '../engine/types'
+import { buffersOf } from './protocol'
 import type { FromWorker, ToWorker } from './protocol'
 
 export type ProgressHandler = (stage: string, fraction: number) => void
@@ -61,8 +62,31 @@ export class EngineClient {
         resolve(message.info)
         return true
       },
-      [input.positions, input.indices, ...Object.values(input.skin ?? {}).filter(part => part !== null)].map(part => part.buffer as ArrayBuffer),
+      buffersOf(input),
     )
+  }
+
+  /** Makes the model the same on both sides of a plane, or as it was loaded (null). Ends the run in flight. */
+  setSymmetry(mirror: Mirror | null, onProgress?: ProgressHandler): Promise<{ info: SourceInfo; shape: SourceInput }> {
+    this.activeRun?.supersede()
+    return this.request<{ info: SourceInfo; shape: SourceInput }>(
+      id => ({ type: 'symmetry', id, mirror: mirror && { ...mirror } }),
+      (message, resolve) => {
+        if (message.type === 'progress') onProgress?.(message.stage, message.fraction)
+        if (message.type !== 'symmetric') return false
+        resolve({ info: message.info, shape: message.shape })
+        return true
+      },
+    )
+  }
+
+  /** The lines that the squares go along from the next run on. */
+  setLoops(loops: Loop[]): Promise<void> {
+    return this.request<void>(id => ({ type: 'loops', id, loops }), (message, resolve) => {
+      if (message.type !== 'looped') return false
+      resolve()
+      return true
+    })
   }
 
   /** Resolves with the final stats, or with null when a later run or load took its place, or when it was cancelled

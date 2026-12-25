@@ -13,11 +13,13 @@ import { Cloud, K, KIND, type RunContext } from './contract'
 import { readCross } from './cross'
 import { PointGrid } from './grid'
 import { CLEAN, lineScale } from './linescale'
-import { flawsOf, placesOf, tidy, type Places } from './places'
+import { LO, tracksOf } from './loops'
+import { flawsOf, pinchedOf, placesOf, tidy, type Places } from './places'
 import { next3, planField, planMesh, prev3 } from './planfield'
 import { netPlaces } from './netplan'
 import { planGrid, planSizes } from './plangrid'
 import { triangulate } from './triangulate'
+import { cutEdge } from '../symmetry'
 
 export const PLAN = {
   FINE: 3,               // vertices of the plan mesh per square,
@@ -28,6 +30,11 @@ export const PLAN = {
   CROWDED: 2,            // vertices along hard lines per square, at most: two are half of all the sides
   FIRM: 100,             // how firmly a triangle at a hard line is turned along it
   SIZES: [1, 1.02, 0.98, 1.04, 0.96, 1.07, 0.93, 1.1, 0.9],   // squares to a side of the asked size: what is tried
+  /** Ways to lay the directions, tried one after another while the lattice does not close: how many sides apart opposite
+   *  turns are taken away, and how far around a loop and how firmly the squares are turned along it. */
+  WAYS: [{ pair: 8, band: 3.5, firm: 2 }, { pair: 12, band: 2.5, firm: 1 }, { pair: 6, band: 5, firm: 4 }, { pair: 16, band: 1.5, firm: 0.5 }],
+  FIRST: 4,              // so many of the sizes are tried in every way, and the others in the best of them
+  TO_CUT: 2,             // sides: how far from a border of the model the squares that end on it may end
   CORNER: 0.6,           // of a side: a knot on a hard line this near to a corner of the model is on it
 } as const
 
@@ -36,11 +43,13 @@ export interface Plan extends Places {
   held: Float64Array
   /** Vertices that the directions turn around, triangles that the lattice turns over, and squares that do not close. */
   counts: { turned: number; over: number; flaws: number }
+  /** How many of the loops the squares go along. */
+  loops: number
 }
 
-/** Yields the name of its stage before every step that takes long. */
-export function* buildPlan(ctx: RunContext, stage: string, log: ((text: string) => void) | null = null): Generator<string, Plan> {
-  const { source, field, candidates, lines, rank, targetCount } = ctx
+/** Yields the name of its stage before every step that takes long. `fewer`: a loop has been left out already. */
+export function* buildPlan(ctx: RunContext, stage: string, log: ((text: string) => void) | null = null, fewer = false): Generator<string, Plan> {
+  const { source, field, candidates, lines, rank, targetCount, mirror } = ctx
   const side = Math.min(Math.sqrt(source.area / targetCount), K.SIZE_CAP * source.diagonal)
   const clock = (): string => { const t = performance.now(), ms = Math.round(t - last); last = t; return `${ms} ms` }
   let last = performance.now()
@@ -61,8 +70,30 @@ export function* buildPlan(ctx: RunContext, stage: string, log: ((text: string) 
   }
   const pair = (a: number, b: number): void => { if (a !== b) pairs.add(a < b ? `${a},${b}` : `${b},${a}`) }
   const onLine = new Uint8Array(source.vertexCount)
+  // The loops, and the cut of a half model. A hard line that runs beside a loop makes way for it.
+  const tracks = tracksOf(ctx, side, log), middle = mirror ? Math.fround(mirror.at) : 0
+  const isCut = (e: number): boolean => mirror != null && cutEdge(source, e, mirror.axis, middle)
+  const byTrack = new PointGrid(), trackPoints = tracks.flatMap(track => [...track.points])
+  if (trackPoints.length > 0) byTrack.build(trackPoints, trackPoints.length / 3, side)
+  const besideLoop = (c: number): boolean => {
+    let near = 0, around = 0, long = 0
+    const from = lines.chainStart[c], all = lines.chainStart[c + 1] - from
+    for (let j = from; j < from + all; j++) {
+      const v = lines.chainVertices[j] * 3
+      let close = LO.AROUND * side
+      byTrack.around(P[v], P[v + 1], P[v + 2], close, k => {
+        close = Math.min(close, Math.hypot(trackPoints[k * 3] - P[v], trackPoints[k * 3 + 1] - P[v + 1], trackPoints[k * 3 + 2] - P[v + 2]))
+        return close < LO.CLOSE * side
+      })
+      if (close < LO.CLOSE * side) near++
+      if (close < LO.AROUND * side) around++
+      if (j > from) { const w = lines.chainVertices[j - 1] * 3; long += Math.hypot(P[v] - P[w], P[v + 1] - P[w + 1], P[v + 2] - P[w + 2]) }
+    }
+    return near > 0.3 * all || (around > 0 && long < LO.SHORT * side)
+  }
   for (let c = 0; c < lines.chainClosed.length; c++) {
-    if (scaled.kind[c] !== CLEAN) continue
+    const cut = lines.chainEdges.length > lines.chainStart[c] && isCut(lines.chainEdges[lines.chainStart[c]])
+    if (!cut && (scaled.kind[c] !== CLEAN || (tracks.length > 0 && besideLoop(c)))) continue
     const from = lines.chainStart[c], entries = lines.chainStart[c + 1] - from, closed = lines.chainClosed[c] === 1, parts = closed ? entries : entries - 1
     if (parts < 1) continue
     const sum = new Float64Array(parts + 1), V = lines.chainVertices
@@ -100,15 +131,45 @@ export function* buildPlan(ctx: RunContext, stage: string, log: ((text: string) 
     for (const list of [pos, nor, kind, edge, along, vertex, held]) list.length = 0
     rowOf.clear(); pairs.clear(); onLine.fill(0)
   }
+  // The loops: rows at the same steps, on the surface. Where one ends on the cut, it ends on a row of the cut.
+  const loopRow: number[] = [], between: number[] = [], lineRows = kind.length
+  for (const track of tracks) {
+    const steps = Math.max(track.closed ? 8 : 2, Math.round((track.count * LO.DENSE) / PLAN.STEP)), last = track.closed ? track.count : track.count - 1
+    let first = -1, before = -1
+    for (let k = 0; k < (track.closed ? steps : steps + 1); k++) {
+      const i = Math.round((k * last) / steps) * 3
+      let row = -1
+      if (!track.closed && mirror && (k === 0 || k === steps)) {
+        let close = 0.6 * side
+        for (let r = 0; r < lineRows; r++) {
+          if (pos[r * 3 + mirror.axis] !== middle) continue
+          const d = Math.hypot(pos[r * 3] - track.points[i], pos[r * 3 + 1] - track.points[i + 1], pos[r * 3 + 2] - track.points[i + 2])
+          if (d < close) { close = d; row = r }
+        }
+      }
+      if (row < 0) {
+        row = kind.length
+        pos.push(track.points[i], track.points[i + 1], track.points[i + 2]); nor.push(track.normals[i], track.normals[i + 1], track.normals[i + 2])
+        kind.push(KIND.FREE); edge.push(-1); along.push(0); vertex.push(-1)
+      }
+      loopRow.push(row)
+      if (before >= 0) { pair(before, row); for (let q = 0; q < 3; q++) between.push((pos[before * 3 + q] + pos[row * 3 + q]) / 2) }
+      if (first < 0) first = row
+      before = row
+    }
+    if (track.closed) { pair(before, first); for (let q = 0; q < 3; q++) between.push((pos[before * 3 + q] + pos[first * 3 + q]) / 2) }
+  }
   const H = kind.length, near = new PointGrid(), clear = PLAN.CLEAR * side
-  near.build(pos, H, Math.max(clear, 1e-12))
+  // Nothing between two rows of a loop either: then an edge of the plan mesh runs from one to the next.
+  const clearOf = [...pos, ...between], clearing = clearOf.length / 3
+  near.build(clearOf, clearing, Math.max(clear, 1e-12))
   const want = Math.min(candidates.count, Math.max(PLAN.LEAST, Math.min(PLAN.MOST, PLAN.FINE * targetCount))), taken: number[] = []
   for (let v = 0; v < candidates.count; v++) {
     if (rank[v] >= want || (v < source.vertexCount && onLine[v])) continue
     const x = candidates.positions[v * 3], y = candidates.positions[v * 3 + 1], z = candidates.positions[v * 3 + 2]
     let free = true
-    if (H > 0) near.around(x, y, z, clear, r => {
-      if (Math.hypot(pos[r * 3] - x, pos[r * 3 + 1] - y, pos[r * 3 + 2] - z) < clear) { free = false; return true }
+    if (clearing > 0) near.around(x, y, z, clear, r => {
+      if (Math.hypot(clearOf[r * 3] - x, clearOf[r * 3 + 1] - y, clearOf[r * 3 + 2] - z) < clear) { free = false; return true }
       return false
     })
     if (free) taken.push(v)
@@ -153,7 +214,18 @@ export function* buildPlan(ctx: RunContext, stage: string, log: ((text: string) 
 
   // ---- The directions: read from the model, and along the hard lines on the triangles at them.
   yield stage
-  const guide = new Float64Array(m.T * 3), firm = new Float32Array(m.T)
+  const guide = new Float64Array(m.T * 3), firm = new Float32Array(m.T), toLoop = new Float32Array(m.T).fill(-1)     // sides
+  const beside = new Float64Array(m.T * 3)                     // the way of the loop that is near
+  const wall = new Uint8Array(m.V), looped = new Uint8Array(H)
+  for (const r of loopRow) looped[r] = 1
+  for (let v = 0; v < m.V; v++) if (row[v] >= 0 && row[v] < H && looped[row[v]]) wall[v] = 1
+  if (tracks.length > 0) {
+    let wanted = 0, there = 0
+    const has = new Set<string>()
+    for (let c = 0; c < m.T * 3; c++) { const a = row[m.tv[next3(c)]], b = row[m.tv[prev3(c)]]; if (a >= 0 && b >= 0 && a < H && b < H) has.add(a < b ? `${a},${b}` : `${b},${a}`) }
+    for (const key of pairs) { const [a, b] = key.split(',').map(Number); if (looped[a] && looped[b]) { wanted++; if (has.has(key)) there++ } }
+    log?.(`loops ${tracks.map(track => track.name).join(', ')}: ${there} of ${wanted} edges in the plan mesh`)
+  }
   for (let t = 0; t < m.T; t++) {
     const o = t * 3, a = m.tv[o] * 3, b = m.tv[o + 1] * 3, c = m.tv[o + 2] * 3
     let line = -1
@@ -166,24 +238,60 @@ export function* buildPlan(ctx: RunContext, stage: string, log: ((text: string) 
     }
     field.closest((m.pos[a] + m.pos[b] + m.pos[c]) / 3, (m.pos[a + 1] + m.pos[b + 1] + m.pos[c + 1]) / 3, (m.pos[a + 2] + m.pos[b + 2] + m.pos[c + 2]) / 3, hit)
     readCross(field, ctx.cross, hit, m.normal[o], m.normal[o + 1], m.normal[o + 2], guide, o)
+    if (tracks.length === 0) continue
+    // Near a loop: along it, the nearer the firmer.
+    const x = (m.pos[a] + m.pos[b] + m.pos[c]) / 3, y = (m.pos[a + 1] + m.pos[b + 1] + m.pos[c + 1]) / 3, z = (m.pos[a + 2] + m.pos[b + 2] + m.pos[c + 2]) / 3
+    let close = Math.max(...PLAN.WAYS.map(way => way.band)) * side, at = -1
+    byTrack.around(x, y, z, close, k => {
+      const d = Math.hypot(trackPoints[k * 3] - x, trackPoints[k * 3 + 1] - y, trackPoints[k * 3 + 2] - z)
+      if (d < close) { close = d; at = k }
+      return false
+    })
+    if (at < 0) continue
+    let from = 0, track = tracks[0]
+    for (const each of tracks) { if (at < from + each.count) { track = each; break } from += each.count }
+    const i = at - from, n = track.count, p = track.closed ? (i + n - 2) % n : Math.max(0, i - 2), q = track.closed ? (i + 2) % n : Math.min(n - 1, i + 2)
+    if (m.normal[o] * track.normals[i * 3] + m.normal[o + 1] * track.normals[i * 3 + 1] + m.normal[o + 2] * track.normals[i * 3 + 2] < 0) continue
+    const l = Math.hypot(track.points[q * 3] - track.points[p * 3], track.points[q * 3 + 1] - track.points[p * 3 + 1], track.points[q * 3 + 2] - track.points[p * 3 + 2])
+    if (!(l > 0)) continue
+    for (let k = 0; k < 3; k++) beside[o + k] = (track.points[q * 3 + k] - track.points[p * 3 + k]) / l
+    toLoop[t] = close / side
   }
-  const directions = planField(m, guide, side, firm)
-  log?.(`directions turned around ${JSON.stringify(directions.counts)}, ${clock()}`)
-  const sizes = planSizes(m, directions, side)
-  log?.(`sizes ${clock()}`)
-  yield stage
-  const lay = planGrid(m, directions, sizes, lined > 0 ? hard : null, log)
-  log?.(`grid ${clock()}`)
   // The density is a target. The lattice is laid with squares of the size that it asks for, and if they do not close
   // everywhere, a little larger and smaller ones are tried: around a thin part there may be room for three squares and
-  // not for two and a half. The first that closes is taken, or the one with the fewest flaws.
-  let places: Places | null = null, over = 0, fewest = Infinity
-  if (lay) for (const times of PLAN.SIZES) {
-    yield stage
-    const grid = lay(times), found = tidy(placesOf(m, grid, hard)), flaws = flawsOf(found.count, found.link, found.knot, found.knots)
-    log?.(`size 1/${times}: ${found.count} places, ${flaws} flaws, ${clock()}`)
-    if (flaws < fewest) { places = found; over = grid.over; fewest = flaws }
-    if (flaws === 0) break
+  // not for two and a half. Then the same with the directions laid in other ways. The first that closes is taken,
+  // or the one with the fewest flaws; on a face, where it is seen most, it has to be without spikes too.
+  let places: Places | null = null, over = 0, fewest = Infinity, spikes = Infinity, turned = 0
+  const lays: ({ lay: NonNullable<ReturnType<typeof planGrid>>; left: number } | null)[] = []
+  let best = 0
+  search: for (const round of [0, 1]) for (const w of round === 0 ? PLAN.WAYS.keys() : new Set([best, 0])) {
+    if (round === 1 && fewest === 0) break
+    const sizesTried = round === 0 ? PLAN.SIZES.slice(0, PLAN.FIRST) : PLAN.SIZES.slice(PLAN.FIRST)
+    if (lays[w] === undefined) {
+      yield stage
+      const way = PLAN.WAYS[w], turnedTo = guide.slice(), held = firm.slice()
+      for (let t = 0; t < m.T; t++) {
+        if (toLoop[t] < 0 || toLoop[t] >= way.band) continue
+        for (let k = 0; k < 3; k++) turnedTo[t * 3 + k] = beside[t * 3 + k]
+        held[t] = way.firm * (1 - toLoop[t] / way.band)
+      }
+      const directions = planField(m, turnedTo, side, held, wall, way.pair)
+      log?.(`way ${w}: directions turned around ${JSON.stringify(directions.counts)}, ${clock()}`)
+      const sizes = planSizes(m, directions, side)
+      yield stage
+      const lay = planGrid(m, directions, sizes, lined > 0 ? hard : null, log)
+      lays[w] = lay && { lay, left: directions.counts.left }
+      log?.(`grid ${clock()}`)
+    }
+    const found = lays[w]
+    if (!found) continue
+    for (const times of sizesTried) {
+      yield stage
+      const grid = found.lay(times), next = tidy(placesOf(m, grid, hard)), flaws = flawsOf(next.count, next.link, next.knot, next.knots), pinched = pinchedOf(next)
+      log?.(`way ${w} size 1/${times}: ${next.count} places, ${flaws} flaws, ${pinched} pinched, ${clock()}`)
+      if (flaws < fewest || (flaws === fewest && pinched < spikes)) { places = next; over = grid.over; fewest = flaws; spikes = pinched; turned = found.left; best = w }
+      if (flaws === 0 && (pinched === 0 || tracks.length === 0)) break search
+    }
   }
   if (!places) {
     places = yield* netPlaces(ctx, stage, log)
@@ -191,43 +299,74 @@ export function* buildPlan(ctx: RunContext, stage: string, log: ((text: string) 
     log?.(`no lattice: ${places.count} places from the surface, ${fewest} flaws, ${clock()}`)
   }
 
-  // ---- The knots on the hard lines: each on the line of the model itself, or on its corner.
-  const holdAt = new Float64Array(places.knots * 3).fill(NaN)
+  // Loops that cannot all be kept: once more without the one that matters least, if that closes better.
+  if (fewest > 0 && tracks.length > 1 && !fewer) {
+    const last = tracks[tracks.length - 1].name
+    log?.(`without the loop ${last}`)
+    const plan = yield* buildPlan({ ...ctx, loops: ctx.loops?.filter(loop => loop.name !== last) }, stage, log, true)
+    if (plan.counts.flaws < fewest) return plan
+  }
+
+  // ---- The knots on the hard lines, on the loops and on the cut: each on that line itself, or on a corner of the model.
+  // A knot on the cut keeps to the cut and no other does, so that the two halves fit.
+  const holdAt = new Float64Array(places.knots * 3).fill(NaN), onCut = new Uint8Array(places.knots)
   for (let e = 0; e < edges.count; e++) if (edges.triangles[e * 2 + 1] < 0) held.push(e)
-  if (held.length > 0) {
-    // Points along the lines, close enough together that the edge nearest to a knot has one near it.
-    const points: number[] = [], edgeAt: number[] = []
-    for (const e of held) {
-      const a = edges.vertices[e * 2] * 3, b = edges.vertices[e * 2 + 1] * 3, n = Math.max(1, Math.ceil(Math.hypot(P[b] - P[a], P[b + 1] - P[a + 1], P[b + 2] - P[a + 2]) / (0.5 * side)))
-      for (let k = 0; k <= n; k++) { for (let q = 0; q < 3; q++) points.push(P[a + q] + (k / n) * (P[b + q] - P[a + q])); edgeAt.push(e) }
+  const ends: number[] = [], ofCut: number[] = []               // xyz of both ends per piece of a line, and whether it is of the cut
+  for (const e of held) { for (let k = 0; k < 2; k++) for (let q = 0; q < 3; q++) ends.push(P[edges.vertices[e * 2 + k] * 3 + q]); ofCut.push(isCut(e) ? 1 : 0) }
+  for (const track of tracks) for (let i = 0; i < (track.closed ? track.count : track.count - 1); i++) {
+    for (const j of [i, (i + 1) % track.count]) ends.push(track.points[j * 3], track.points[j * 3 + 1], track.points[j * 3 + 2])
+    ofCut.push(0)
+  }
+  if (ofCut.length > 0) {
+    // Points along the lines, close enough together that the piece nearest to a knot has one near it.
+    const points: number[] = [], pieceAt: number[] = []
+    for (let e = 0; e < ofCut.length; e++) {
+      const o = e * 6, n = Math.max(1, Math.ceil(Math.hypot(ends[o + 3] - ends[o], ends[o + 4] - ends[o + 1], ends[o + 5] - ends[o + 2]) / (0.5 * side)))
+      for (let k = 0; k <= n; k++) { for (let q = 0; q < 3; q++) points.push(ends[o + q] + (k / n) * (ends[o + 3 + q] - ends[o + q])); pieceAt.push(e) }
     }
     const net = new PointGrid(), corners = [...rowOf.keys()]
-    net.build(points, edgeAt.length, side)
+    net.build(points, pieceAt.length, side)
+    // Where the squares end, they end on the cut, or on a border that the model has itself: on the nearer of the two.
+    if (mirror) for (let a = 0; a < places.count * 4; a++) {
+      if (places.link[a] !== -2) continue
+      for (const k of [places.knot[(a & ~3) + ((a + 3) & 3)], places.knot[a]]) {
+        const x = places.knotAt[k * 3], y = places.knotAt[k * 3 + 1], z = places.knotAt[k * 3 + 2]
+        let best = PLAN.TO_CUT * side
+        net.around(x, y, z, best, r => {
+          if (pieceAt[r] >= held.length || edges.uses[held[pieceAt[r]]] !== 1) return
+          const d = Math.hypot(points[r * 3] - x, points[r * 3 + 1] - y, points[r * 3 + 2] - z)
+          if (d < best) { best = d; onCut[k] = ofCut[pieceAt[r]] }
+        })
+      }
+    }
     for (let k = 0; k < places.knots; k++) {
       if (!places.onLine[k]) continue
       const x = places.knotAt[k * 3], y = places.knotAt[k * 3 + 1], z = places.knotAt[k * 3 + 2]
       let best = 1.5 * side
       const seen = new Set<number>()
       net.around(x, y, z, 1.5 * side, r => {
-        const e = edgeAt[r]
-        if (seen.has(e)) return
+        const e = pieceAt[r], o = e * 6
+        if (seen.has(e) || ofCut[e] !== onCut[k]) return
         seen.add(e)
-        const a = edges.vertices[e * 2] * 3, b = edges.vertices[e * 2 + 1] * 3, ex = P[b] - P[a], ey = P[b + 1] - P[a + 1], ez = P[b + 2] - P[a + 2]
-        const t = Math.min(1, Math.max(0, ((x - P[a]) * ex + (y - P[a + 1]) * ey + (z - P[a + 2]) * ez) / Math.max(ex * ex + ey * ey + ez * ez, 1e-300)))
-        const d = Math.hypot(P[a] + t * ex - x, P[a + 1] + t * ey - y, P[a + 2] + t * ez - z)
-        if (d < best) { best = d; holdAt[k * 3] = P[a] + t * ex; holdAt[k * 3 + 1] = P[a + 1] + t * ey; holdAt[k * 3 + 2] = P[a + 2] + t * ez }
+        const ex = ends[o + 3] - ends[o], ey = ends[o + 4] - ends[o + 1], ez = ends[o + 5] - ends[o + 2]
+        const t = Math.min(1, Math.max(0, ((x - ends[o]) * ex + (y - ends[o + 1]) * ey + (z - ends[o + 2]) * ez) / Math.max(ex * ex + ey * ey + ez * ez, 1e-300)))
+        const d = Math.hypot(ends[o] + t * ex - x, ends[o + 1] + t * ey - y, ends[o + 2] + t * ez - z)
+        if (d < best) { best = d; holdAt[k * 3] = ends[o] + t * ex; holdAt[k * 3 + 1] = ends[o + 1] + t * ey; holdAt[k * 3 + 2] = ends[o + 2] + t * ez }
       })
+      if (onCut[k] && Number.isNaN(holdAt[k * 3])) holdAt.set([x, y, z], k * 3)
+      if (onCut[k]) holdAt[k * 3 + mirror!.axis] = middle
     }
     // A corner of the model takes the knot nearest to it.
     for (const v of corners) {
+      const cut = mirror && P[v * 3 + mirror.axis] === middle ? 1 : 0
       let best = PLAN.CORNER * side, which = -1
       for (let k = 0; k < places.knots; k++) {
-        if (!places.onLine[k]) continue
+        if (!places.onLine[k] || onCut[k] !== cut) continue
         const d = Math.hypot(places.knotAt[k * 3] - P[v * 3], places.knotAt[k * 3 + 1] - P[v * 3 + 1], places.knotAt[k * 3 + 2] - P[v * 3 + 2])
         if (d < best) { best = d; which = k }
       }
       if (which >= 0) for (let q = 0; q < 3; q++) holdAt[which * 3 + q] = P[v * 3 + q]
     }
   }
-  return { ...places, held: holdAt, counts: { turned: directions.counts.left, over, flaws: fewest } }
+  return { ...places, held: holdAt, counts: { turned, over, flaws: fewest }, loops: tracks.length }
 }

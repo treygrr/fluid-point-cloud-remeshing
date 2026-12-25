@@ -5,6 +5,7 @@ import type { IUniform, Texture } from 'three'
 import type { Material, Picture, PictureUse, Skin } from '../../engine/bake/types'
 import type { SourceInput } from '../../engine/types'
 import { changeShader, nearer } from './shaders'
+import type { ShaderChange } from './shaders'
 import { smoothTriangles } from './smooth'
 
 /** What a model is painted with, for drawing. The pictures are in the order that the materials count them in; one that
@@ -47,7 +48,7 @@ export function coatGeometry(mesh: SourceInput, { skin, materials }: Coat, smoot
 }
 
 /** The materials of the model. `flat`: every triangle is shaded as flat as it is. */
-export function coatMaterials({ skin, materials, pictures }: Coat, lift: IUniform<number>, sharpness: number, flat: boolean): MeshStandardMaterial[] {
+export function coatMaterials({ skin, materials, pictures }: Coat, lift: IUniform<number>, sharpness: number, flat: boolean, ...changes: ShaderChange[]): MeshStandardMaterial[] {
   const made = new Map<string, Texture>()
   const texture = (use: PictureUse | undefined, color: boolean): Texture | null => {
     const picture = use && skin.uvs ? pictures[use.picture] : undefined
@@ -75,7 +76,7 @@ export function coatMaterials({ skin, materials, pictures }: Coat, lift: IUnifor
     // The shader takes the ways of the picture for those of u and v: where they run against each other, it is turned.
     const turn = maps.normal?.matrix
     if (turn) material.normalScale.set(m.bump[0] * (turn[0] < 0 ? -1 : 1), m.bump[1] * (turn[4] < 0 ? -1 : 1))
-    return changeShader(material, nearer(lift))
+    return changeShader(material, nearer(lift), ...changes)
   })
 }
 

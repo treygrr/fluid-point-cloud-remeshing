@@ -6,8 +6,11 @@ import type { Baked, BakeSettings, MapKind } from '../engine/bake/types'
 import { makeParams } from '../engine/defaults'
 import { TEST_MESHES } from '../engine/testmeshes'
 import type { SampleName } from '../engine/testmeshes'
-import type { BrushEvent, Brushed, Params, Snapshot, SourceInfo, SourceInput, Stats } from '../engine/types'
+import type { BrushEvent, Brushed, Loop, Mirror, Params, Snapshot, SourceInfo, SourceInput, Stats } from '../engine/types'
 import { EngineClient } from '../worker/client'
+import { findFace } from './face/findFace'
+import { curve, evenOut } from './face/outlines'
+import type { FaceLoop, FacePart } from './face/outlines'
 import { loadModelFiles } from './io/loadFile'
 import type { LoadedModel } from './io/loadFile'
 import { addPictures as placePictures, isPicture } from './io/paint'
@@ -125,6 +128,106 @@ export const useAppStore = defineStore('app', () => {
     forgetStrokes()
   }
 
+  // ---- Symmetry, and the loops of a face ------------------------------------------------------------------------
+
+  /** A model was opened, and the user is asked whether it should be symmetrical. Nothing is made before that. */
+  const asking = ref(false)
+  /** The plane that the model is made the same on both sides of; null while symmetry is off. */
+  const mirror = shallowRef<Mirror | null>(null)
+  /** The plane that is chosen, whether it is in use or not. */
+  const plane = ref<Mirror>({ axis: 0, at: 0, side: 1 })
+  /** Chooses the plane across an axis, where the model is most alike on both sides, or the side that is kept. */
+  function choosePlane({ axis = plane.value.axis, side = plane.value.side }: { axis?: 0 | 1 | 2; side?: 1 | -1 }): void {
+    const guess = source.value?.symmetry?.find(g => g.axis === axis)
+    if (guess) plane.value = { axis, at: guess.at, side }
+  }
+
+  const face = ref<'unasked' | 'looking' | 'found' | 'none'>('unasked')
+  const loops = shallowRef<FaceLoop[]>([])
+  const loopParts = reactive<Record<FacePart, boolean>>({ eyes: true, mouth: true, nose: true })
+  /** The points of the loops can be dragged in the viewport. */
+  const adjusting = ref(false)
+  const loopsUsed = computed(() => (['eyes', 'mouth', 'nose'] as const).flatMap(part => (loopParts[part] ? loops.value.filter(l => l.part === part) : [])))
+  const sendLoops = (): void => {
+    const lines: Loop[] = loopsUsed.value.map(({ name, points }) => ({ name, closed: true, points: Float32Array.from(curve(points).flat()) }))
+    client.setLoops(lines).catch(() => undefined)
+  }
+  watch(loopsUsed, () => { if (!adjusting.value) scheduleRun() })
+  watch(adjusting, on => { if (!on) scheduleRun(0) })
+
+  /** Moves a point of a loop. With symmetry its image goes along. */
+  function moveLoopPoint(name: string, at: number, to: [number, number, number]): void {
+    const loop = loops.value.find(l => l.name === name), n = loop?.points.length ?? 0, m = mirror.value
+    if (!loop) return
+    const image = [...to] as [number, number, number], moved = new Map<string, Map<number, [number, number, number]>>([[name, new Map([[at, to]])]])
+    if (m) {
+      image[m.axis] = 2 * m.at - image[m.axis]
+      const own = loop.twin === name, i = own ? (n - at) % n : at
+      if (own && i === at) to[m.axis] = m.at
+      else if (own) moved.get(name)!.set(i, image)
+      else moved.set(loop.twin, new Map([[i, image]]))
+    }
+    loops.value = loops.value.map(l => (moved.has(l.name) ? { ...l, points: l.points.map((p, i) => moved.get(l.name)!.get(i) ?? p) } : l))
+  }
+
+  function forgetFace(): void {
+    face.value = 'unasked'
+    loops.value = []
+    adjusting.value = false
+  }
+
+  /** Looks for a face on the model, and lays the loops around its eyes, nose and mouth. */
+  async function lookForFace(): Promise<void> {
+    if (!source.value || !sourceMesh.value) return
+    const token = loadToken, model = sourceMesh.value
+    status.value = 'loading'
+    face.value = 'looking'
+    onProgress('Looking for a face', 0.5)
+    let found: FaceLoop[] | null = null
+    try {
+      found = await findFace(model, coat.value, source.value, mirror.value, () => token !== loadToken || sourceMesh.value !== model)
+    } catch (reason) {
+      if (token === loadToken) notice.value = `The model could not be searched for a face: ${messageOf(reason)}`
+    }
+    if (token !== loadToken || sourceMesh.value !== model) return
+    loops.value = found ? (mirror.value ? evenOut(found, mirror.value.axis, mirror.value.at) : found) : []
+    face.value = found ? 'found' : 'none'
+    status.value = 'done'
+    onProgress('', 0)
+  }
+
+  /** Makes the model symmetrical at the chosen plane, or as it was. */
+  async function setSymmetry(on: boolean): Promise<void> {
+    if (!source.value || status.value === 'loading') return
+    clearTimeout(timer)
+    asking.value = false
+    const token = loadToken, next = on ? { ...plane.value } : null, before = mirror.value
+    if (next || before) {
+      status.value = 'loading'
+      error.value = null
+      runToken++
+      latestRun = null
+      onProgress(next ? 'Making it symmetrical' : 'Taking the symmetry off', 0.3)
+      try {
+        const { info, shape } = await client.setSymmetry(next, (_, fraction) => { if (token === loadToken) onProgress('Making it symmetrical', fraction) })
+        if (token !== loadToken) return
+        forgetModel()
+        mirror.value = next
+        const { name, positions, indices, skin } = shape
+        if (wholeCoat && skin) putOn({ ...wholeCoat, skin })
+        source.value = markRaw(info)
+        sourceMesh.value = markRaw({ name, positions, indices })
+        status.value = 'done'
+        onProgress('', 0)
+      } catch (reason) {
+        if (token === loadToken) { status.value = 'error'; error.value = messageOf(reason) }
+        return
+      }
+    }
+    if (opened) await lookForFace()
+    if (token === loadToken && status.value === 'done' && autoRun.value) runQuietly()
+  }
+
   let timer: ReturnType<typeof setTimeout> | undefined
   let runToken = 0
   let latestRun: Promise<Stats> | null = null
@@ -134,6 +237,7 @@ export const useAppStore = defineStore('app', () => {
     clearTimeout(timer)
     if (!source.value) return Promise.reject(new Error('Load a model first.'))
     if (status.value === 'loading') return Promise.reject(new Error('A model is being loaded.'))
+    if (asking.value) return Promise.reject(new Error('Choose first whether symmetry is on.'))
     latestRun = startRun(++runToken)
     return latestRun
   }
@@ -146,6 +250,8 @@ export const useAppStore = defineStore('app', () => {
     mesh.value = null
     forgetStrokes()
     onProgress('Starting', 0)
+    adjusting.value = false
+    sendLoops()
     try {
       const final = await client.run(params.value, {
         onProgress,
@@ -316,7 +422,7 @@ export const useAppStore = defineStore('app', () => {
   /** The run that follows a change of the settings by itself, after `delay` ms without another one. */
   function scheduleRun(delay: number = RUN_DELAY): void {
     clearTimeout(timer)
-    if (!autoRun.value || !source.value || status.value === 'loading') return
+    if (!autoRun.value || !source.value || status.value === 'loading' || asking.value || adjusting.value) return
     timer = setTimeout(runQuietly, delay)
   }
 
@@ -329,14 +435,16 @@ export const useAppStore = defineStore('app', () => {
   watch(params, value => writeStorage(PARAMS_KEY, JSON.stringify(value)), { deep: true })
 
   let loadToken = 0
+  let opened = false        // the model is a file of the user, and none of the samples
 
   /** Shows the model `read` returns. When reading fails, the model before it stays, and `error` says why. */
-  async function load(read: () => LoadedModel | Promise<LoadedModel>): Promise<SourceInfo> {
+  async function load(read: () => LoadedModel | Promise<LoadedModel>, ask = false): Promise<SourceInfo> {
     clearTimeout(timer)
     const token = ++loadToken
     const superseded = (): Error => new Error('Another model was loaded instead.')
     status.value = 'loading'
     error.value = notice.value = null
+    asking.value = false
     progress.pass = 0
     onProgress('Reading the file', 0)
     let handedOver = false
@@ -366,11 +474,17 @@ export const useAppStore = defineStore('app', () => {
       hasTexturePlaces.value = own?.skin.uvs != null
       putOn(own)
       if (plan) noteMissing(name, plan)
+      forgetFace()
+      mirror.value = null
+      opened = ask
       sourceMesh.value = markRaw(visible)
       source.value = markRaw(info)
+      if (info.symmetry?.length) plane.value = { axis: info.symmetry[0].axis, at: info.symmetry[0].at, side: 1 }
       status.value = 'done'
       onProgress('', 0)
-      if (autoRun.value) runQuietly()
+      // Before anything is made of a model that was opened: should it be symmetrical?
+      if (ask) asking.value = true
+      else if (autoRun.value) runQuietly()
       return info
     } catch (reason) {
       if (token === loadToken) {
@@ -380,6 +494,8 @@ export const useAppStore = defineStore('app', () => {
           source.value = null
           sourceMesh.value = null
           forgetModel()
+          forgetFace()
+          mirror.value = null
           paint.value = null
           putOn(null)
         }
@@ -394,7 +510,7 @@ export const useAppStore = defineStore('app', () => {
       try { await addPictures(files) } catch (reason) { error.value = messageOf(reason); throw reason }
       return source.value
     }
-    return load(() => loadModelFiles(files))
+    return load(() => loadModelFiles(files), true)
   }
 
   function loadSample(name: string): Promise<SourceInfo> {
@@ -414,6 +530,7 @@ export const useAppStore = defineStore('app', () => {
   return {
     source, sourceMesh, status, error, progress, fluid, stats, settled, mesh, params, autoRun,
     canBrush, undoCount, redoCount, baked, look, bakeSettings, paint, hasTexturePlaces, coat, notice,
+    asking, mirror, plane, choosePlane, setSymmetry, face, loops, loopParts, loopsUsed, adjusting, moveLoopPoint, lookForFace,
     setParams, resetParams, run, runQuietly, cancel, rebuild, rebuildQuietly, loadFiles, loadSample, exportObj,
     bake, bakeQuietly, bakeFiles, addPictures, brush, undo, redo, dismissError,
   }
@@ -428,6 +545,7 @@ export interface ViewSettings {
   sourcePaint: boolean       // the faces with their textures and colours, if there are any
   sourceEdges: boolean       // the edges of its triangles
   sourceSmooth: boolean      // shaded smooth, except across hard edges; else flat
+  loops: boolean             // the loops around the eyes, the nose and the mouth of a face, until there is a mesh
   fluid: boolean             // off: nothing of the fluid is drawn, whatever those below say
   spheres: boolean           // the spheres
   squares: boolean           // the square that each sphere holds
@@ -442,7 +560,7 @@ export interface ViewSettings {
 }
 
 export const DEFAULT_VIEW: Readonly<ViewSettings> = {
-  original: true, source: true, sourcePaint: true, sourceEdges: false, sourceSmooth: false,
+  original: true, source: true, sourcePaint: true, sourceEdges: false, sourceSmooth: false, loops: true,
   fluid: true, spheres: true, squares: true, anchors: true, links: true, fluidOnMesh: false,
   rebuilt: true, quads: true, edges: true, smooth: false, bakedEdges: false,
 }

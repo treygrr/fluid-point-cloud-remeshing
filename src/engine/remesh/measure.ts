@@ -75,7 +75,7 @@ function quadShapes(mesh: Snapshot, quads: number): { sineMean: number; weak: nu
 /** The share of the inner vertices that have four edges. A vertex is inner if none of its edges is a border, which is
  *  an edge with one quad. Rows that no quad uses are no vertices of the mesh. Where no vertex is inner, nothing is
  *  irregular: 1; without quads there is no figure: 0. */
-function regularShare(q: Uint32Array, quads: number, rows: number): number {
+export function regularShare(q: Uint32Array, quads: number, rows: number): number {
   if (quads === 0) return 0
   // Every side of every quad as one number that is the same from both of its ends, sorted: the sides of one edge
   // then follow each other.

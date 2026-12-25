@@ -98,7 +98,8 @@ export function placesOf(m: PlanMesh, grid: PlanGrid, lines: Uint8Array | null =
   const found = new Int32Array(count * 4).fill(-1), side0 = new Uint8Array(count * 4), hard = new Uint8Array(count * 4)
   // Where a walk ended: the triangle, the place on it, and how the numbers there are turned against those it began in.
   let endT = -1, endX = 0, endY = 0, endTurn = 0, crossed = false
-  /** Follows the line from the middle of place i to (dx, dy) from it. 1: it got there; -2: the model ends before; -1: lost.
+  /** Follows the line from the middle of place i to (dx, dy) from it. 1: it got there; -2: the model ends before, and the
+   *  end of the walk is there; -1: lost.
    *  With `middle` it ends at the middle of a place, and otherwise where the lattice point lies in a triangle. */
   const walk = (i: number, dx: number, dy: number, middle: boolean): number => {
     let t = at[i], x = lx[i * 2], y = lx[i * 2 + 1], qx = x + dx, qy = y + dy, turned = 0, from = -1
@@ -127,7 +128,12 @@ export function placesOf(m: PlanMesh, grid: PlanGrid, lines: Uint8Array | null =
       if (out < 0) return -1
       if (lines && lines[out]) crossed = true
       const beyond = op[out]
-      if (beyond < 0) { endT = t; return -2 }
+      if (beyond < 0) {
+        // Where on that edge.
+        const a = next3(out), b = prev3(out), ha = h(a), hb = h(b), f = ha === hb ? 0.5 : Math.min(1, Math.max(0, ha / (ha - hb)))
+        endT = t; endX = uv[a * 2] + f * (uv[b * 2] - uv[a * 2]); endY = uv[a * 2 + 1] + f * (uv[b * 2 + 1] - uv[a * 2 + 1])
+        return -2
+      }
       // beyond = turned(here - step, -spin)
       const k = (4 - spin[out]) & 3, sx = step[out * 2], sy = step[out * 2 + 1]
       const turn = (a: number, b: number): [number, number] => k === 0 ? [a, b] : k === 1 ? [-b, a] : k === 2 ? [-a, -b] : [b, -a]
@@ -161,14 +167,19 @@ export function placesOf(m: PlanMesh, grid: PlanGrid, lines: Uint8Array | null =
   for (let first = 0; first < count * 4; first++) {
     if (knot[first] >= 0) continue
     let b = first >> 2, c = first & 3, closed = false, sum = [0, 0, 0], n = 0, rim = false
+    const last = [0, 0, 0]           // a corner on the end of the model may lie a hair beyond it: then where the model ends
+    let ends = 0
     const give = (): void => {
       knot[b * 4 + c] = knots
       if (hard[b * 4 + c] || hard[b * 4 + ((c + 1) & 3)]) rim = true
-      if (walk(b, CU[c], CV[c], false) === 1) {
+      const got = walk(b, CU[c], CV[c], false)
+      if (got !== -1) {
         const o = endT * 6, u0 = uv[o], v0 = uv[o + 1], u1 = uv[o + 2] - u0, v1 = uv[o + 3] - v0, u2 = uv[o + 4] - u0, v2 = uv[o + 5] - v0, d = u1 * v2 - u2 * v1
         const w1 = ((endX - u0) * v2 - u2 * (endY - v0)) / d, w2 = (u1 * (endY - v0) - (endX - u0) * v1) / d, w0 = 1 - w1 - w2
-        for (let k = 0; k < 3; k++) sum[k] += w0 * pos[tv[endT * 3] * 3 + k] + w1 * pos[tv[endT * 3 + 1] * 3 + k] + w2 * pos[tv[endT * 3 + 2] * 3 + k]
-        n++
+        const to = got === 1 ? sum : last
+        for (let k = 0; k < 3; k++) to[k] += w0 * pos[tv[endT * 3] * 3 + k] + w1 * pos[tv[endT * 3 + 1] * 3 + k] + w2 * pos[tv[endT * 3 + 2] * 3 + k]
+        if (got === 1) n++
+        else ends++
       }
     }
     for (;;) {
@@ -189,6 +200,7 @@ export function placesOf(m: PlanMesh, grid: PlanGrid, lines: Uint8Array | null =
         give()
       }
     }
+    if (n === 0 && ends > 0) { sum = last; n = ends }
     if (n === 0) { sum = [px[(first >> 2) * 3], px[(first >> 2) * 3 + 1], px[(first >> 2) * 3 + 2]]; n = 1 }
     knotAt.push(sum[0] / n, sum[1] / n, sum[2] / n)
     onLine.push(rim ? 1 : 0)
@@ -274,4 +286,17 @@ export function flawsOf(count: number, link: ArrayLike<number>, knot: ArrayLike<
     if (!sound) flaws++
   }
   return flaws
+}
+
+/** How many corners have more than five squares around them, or on the end of the model more than three: there the squares
+ *  are drawn out to spikes. */
+export function pinchedOf({ count, knot, knots, link }: Places): number {
+  const around = new Uint16Array(knots), rim = new Uint8Array(knots)
+  for (let a = 0; a < count * 4; a++) {
+    around[knot[a]]++
+    if (link[a] === -2) rim[knot[a]] = rim[knot[(a & ~3) + ((a + 3) & 3)]] = 1
+  }
+  let pinched = 0
+  for (let k = 0; k < knots; k++) if (around[k] > (rim[k] ? 3 : 5)) pinched++
+  return pinched
 }

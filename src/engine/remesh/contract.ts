@@ -2,7 +2,7 @@
 // what every step of a run receives, the cloud that the steps share, and the signature of the steps (docs/DESIGN.md).
 // pipeline.ts decides only the order in which they are called. The constants of the fluid itself are in tension.ts.
 import type { EdgeTable, FacingOptions, PreparedSource, SurfaceHit } from '../source'
-import type { Params, Snapshot, Stats } from '../types'
+import type { Loop, Mirror, Params, Snapshot, Stats } from '../types'
 
 /** Every constant of the method. Lengths "of D" are fractions of the diagonal; "of h" of a cube's side. */
 export const K = {
@@ -173,6 +173,9 @@ export interface RunContext {
   readonly lines: Lines
   readonly cross: Float32Array
   readonly sizing: Sizing
+  /** `source` is one half of a model that is the same on both sides of this plane, cut at it. */
+  readonly mirror?: Mirror | null
+  readonly loops?: readonly Loop[]
 }
 
 /** `density` percent of the vertices, but at least one point and no more than there are vertices. */

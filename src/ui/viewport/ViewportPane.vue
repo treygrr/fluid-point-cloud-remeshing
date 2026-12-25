@@ -3,10 +3,12 @@
 // meets the viewport: what the store holds is handed over to be drawn.
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { count } from '../format'
+import SymmetryQuestion from '../panels/SymmetryQuestion.vue'
 import ViewMenu from '../panels/ViewMenu.vue'
 import { BRUSH_SIZE, BRUSH_STRENGTH, useAppStore, useBrushStore, useViewStore } from '../store'
 import type { Tool } from '../store'
 import { attachBrush } from './brushInput'
+import { attachLoops } from './loopInput'
 import { Viewport } from './Viewport'
 
 const store = useAppStore()
@@ -45,7 +47,7 @@ function onKey(event: KeyboardEvent): void {
   else if (key === 'r' && store.canBrush) brush.tool = 'relax'
 }
 
-let detachBrush: (() => void) | undefined
+let detachBrush: (() => void) | undefined, detachLoops: (() => void) | undefined
 /** A brush is chosen and there is a fluid to use it on. */
 const brushing = computed(() => brush.tool !== 'orbit' && store.canBrush)
 watch(brushing, on => viewport.value?.setBrushing(on))
@@ -56,6 +58,9 @@ watch(() => store.fluid, () => viewport.value?.setFluid(store.fluid))
 watch(() => store.mesh, () => viewport.value?.setMesh(store.mesh))
 watch(() => store.baked, () => viewport.value?.setBaked(store.baked))
 watch(() => store.look, () => viewport.value?.setLook(store.look))
+const middle = computed(() => (store.asking ? store.plane : null))
+watch(middle, plane => viewport.value?.setMiddle(plane), { flush: 'post' })
+watch([() => store.loopsUsed, () => store.adjusting], () => viewport.value?.setLoops(store.loopsUsed, store.adjusting))
 watch(view.settings, () => viewport.value?.setView(view.settings))
 
 onMounted(() => {
@@ -75,11 +80,15 @@ onMounted(() => {
   vp.setBaked(store.baked)
   vp.setLook(store.look)
   vp.setBrushing(brushing.value)
+  vp.setMiddle(middle.value)
+  vp.setLoops(store.loopsUsed, store.adjusting)
+  detachLoops = attachLoops(host.value, vp, store)
   detachBrush = attachBrush(host.value, vp, store, brush)
 })
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKey)
   detachBrush?.()
+  detachLoops?.()
   viewport.value?.dispose()
   viewport.value = null
 })
@@ -94,6 +103,7 @@ const statusText = computed(() => {
     case 'baking': return store.progress.stage || 'Baking'
     case 'error': return 'Error'
     case 'done':
+      if (store.asking) return 'Symmetry on or off?'
       if (!store.stats) return 'Ready'
       if (store.stats.stopped === 'cancelled') return 'Cancelled'
       if (store.baked) return 'Baked'
@@ -170,6 +180,7 @@ defineExpose({ viewport })
         <span>{{ store.notice }}</span>
         <button class="btn small" @click="store.notice = null">Close</button>
       </div>
+      <SymmetryQuestion v-if="store.asking && !failure" />
     </div>
 
     <footer class="status" data-role="status">

@@ -16,6 +16,7 @@ const GROUPS: Group[] = [
     { key: 'sourcePaint', label: 'Textures', help: 'The textures and colors of the original mesh, if its file has any.', needs: 'source' },
     { key: 'sourceEdges', label: 'Edges', help: 'The edges of its triangles, in blue. Alone they are a wireframe.' },
     { key: 'sourceSmooth', label: 'Smooth', help: 'Smooth shading. Hard edges stay hard.' },
+    { key: 'loops', label: 'Face Loops', help: 'The loops around the eyes, the nose and the mouth, until the mesh is rebuilt.' },
   ] },
   { title: 'Fluid', all: 'fluid', help: 'Shows or hides all of the fluid.', switches: [
     { key: 'spheres', label: 'Spheres', help: 'The spheres: orange while loose on their vertex, blue once they are in the film.' },

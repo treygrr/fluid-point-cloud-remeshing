@@ -1,5 +1,5 @@
 // Small changes to the shaders of three.js materials, for what the drawing needs and the materials do not have.
-import type { IUniform, Material } from 'three'
+import type { IUniform, Material, Vector4 } from 'three'
 
 type Shader = Parameters<Material['onBeforeCompile']>[0]
 
@@ -35,6 +35,30 @@ export function nearer(lift: IUniform<number>): ShaderChange {
   gl_Position.z = (gl_Position.z + projectionMatrix[2][2] * nearerBy) * gl_Position.w / (gl_Position.w - nearerBy);`)
     },
   }
+}
+
+/** Darkens what lies beyond a plane: `plane.value` holds its normal and how far along that it lies. */
+export function dimmedBeyond(plane: IUniform<Vector4>): ShaderChange {
+  return {
+    name: 'dimmed',
+    apply(shader) {
+      shader.uniforms.dimPlane = plane
+      shader.vertexShader = `varying vec3 vModelAt;\n${shader.vertexShader}`.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vModelAt = position;')
+      shader.fragmentShader = `uniform vec4 dimPlane;\nvarying vec3 vModelAt;\n${shader.fragmentShader}`.replace('#include <color_fragment>',
+        '#include <color_fragment>\n  if (dot(vModelAt, dimPlane.xyz) < dimPlane.w) diffuseColor.rgb *= 0.22;')
+    },
+  }
+}
+
+/** Makes the square of a point round, with a dark rim. */
+export const ROUND: ShaderChange = {
+  name: 'round',
+  apply(shader) {
+    shader.fragmentShader = shader.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
+  float fromMiddle = length(gl_PointCoord - 0.5);
+  if (fromMiddle > 0.5) discard;
+  if (fromMiddle > 0.36) diffuseColor.rgb *= 0.25;`)
+  },
 }
 
 /** Moves every vertex along its normal by its own `raisedBy`, in model units: a skin over the surface and over what

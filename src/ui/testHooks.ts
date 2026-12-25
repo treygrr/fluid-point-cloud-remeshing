@@ -7,6 +7,10 @@ export interface TestHooks {
   ready(): Promise<void>
   loadSample(name: string): Promise<SourceInfo>
   setParams(partial: Partial<Params>): void
+  /** Answers the question that is asked when a file was opened, or changes it later; resolves when the face was looked for. */
+  setSymmetry(on: boolean, plane?: { axis?: 0 | 1 | 2; side?: 1 | -1 }): Promise<void>
+  /** The loops around the eyes, the nose and the mouth. */
+  face(): { state: string; loops: { name: string; points: [number, number, number][] }[] }
   run(): Promise<Stats>                  // simulates the fluid; resolves with the final stats
   rebuild(): Promise<Stats>              // rebuilds the mesh from the fluid at rest
   bake(settings?: Partial<BakeSettings>): Promise<Pick<Baked, 'size' | 'charts' | 'used' | 'missed' | 'range' | 'reach' | 'ms' | 'msUnwrap'> & { maps: string[] }>
