@@ -134,8 +134,10 @@ engine the strokes (`Session.brush`, `Session.history`).
 Several workers trace at once (`src/worker/farm.ts`). They share one copy of the model when the page is served with the
 two Cross-Origin headers in `vite.config.ts` and `deploy/nginx.conf`; without them each gets its own copy.
 
-A file may only name its pictures. The Bake tab lists those that are missing; they can be added there or dropped on the
-window. A bake belongs to one mesh: when that changes, the maps are gone.
+The viewport draws the original with its textures (`viewport/painted.ts`; Show, Textures). A file may only name its
+pictures: a note says so, the Bake tab lists them, and they can be added there or dropped on the window. Pictures packed
+into a binary FBX are found by their first bytes (`io/fbxPictures.ts`), for three.js drops those whose name has no
+ending. A picture named ORM is occlusion, roughness and metalness in one: the last two are used. A bake belongs to one mesh: when that changes, the maps are gone.
 
 Limits: a mesh of many scraps gets many charts (the hair: 4,740, a third of the texture used at 2048), with a few
 texels that overlap. Where two parts of the original nearly touch, such as under laces, edges can look ragged.

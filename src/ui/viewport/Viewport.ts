@@ -10,6 +10,8 @@ import type { Snapshot, SourceInfo, SourceInput, Vec3 } from '../../engine/types
 import { DEFAULT_VIEW } from '../store'
 import type { Look, ViewSettings } from '../store'
 import { BakedLayer } from './baked'
+import { coatGeometry, coatMaterials, disposeCoat } from './painted'
+import type { Coat } from './painted'
 import { BrushRing } from './brushRing'
 import { pickSphere, type Pick } from './picking'
 import { Quads, quadEdges } from './quads'
@@ -47,7 +49,10 @@ export class Viewport {
 
   private readonly renderer: WebGLRenderer
   private readonly controls: OrbitControls
-  private readonly model: Mesh<BufferGeometry, MeshStandardMaterial>
+  private readonly model: Mesh<BufferGeometry, MeshStandardMaterial | MeshStandardMaterial[]>
+  private readonly plain: MeshStandardMaterial               // of the model without its textures
+  private coat: Coat | null = null                           // the textures and colours of the model
+  private coated: MeshStandardMaterial[] = []
   private readonly meshNearer = { value: 0 }
   private readonly modelNearer = { value: 0 }
   private readonly fluidNearer = { value: 0 }
@@ -61,7 +66,7 @@ export class Viewport {
   private sourceMesh: SourceInput | null = null
   private readonly modelEdges = new LineSegments(new BufferGeometry(), new LineBasicMaterial())
   private edgesMade = false        // of the model that is loaded
-  private modelSmooth = false      // the geometry of the model that is drawn is the one for smooth shading
+  private modelShown = ''          // how the model has been made to be drawn: smooth or flat, with textures or without
   private source: SourceInfo | null = null
   private radius = 0               // of the model around the centre of its box
   private fluid: Snapshot | null = null
@@ -84,10 +89,11 @@ export class Viewport {
     this.camera.add(key, key.target)
     this.scene.add(this.camera, new HemisphereLight(0xdfe8f5, 0x6a665e, 2.2))
 
-    this.model = new Mesh(new BufferGeometry(), changeShader(new MeshStandardMaterial({
+    this.plain = changeShader(new MeshStandardMaterial({
       color: 0x8d949f, roughness: 0.8, metalness: 0, flatShading: true, side: DoubleSide,
       polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2,
-    }), nearer(this.modelNearer)))
+    }), nearer(this.modelNearer))
+    this.model = new Mesh(new BufferGeometry(), this.plain)
     this.model.visible = false
     this.modelEdges.visible = this.modelEdges.frustumCulled = false
     this.baked = new BakedLayer(this.meshNearer, Math.min(8, this.renderer.capabilities.getMaxAnisotropy()))
@@ -106,17 +112,13 @@ export class Viewport {
   }
 
   /** `mesh` is kept and drawn from as it is. Frames the camera on the model. */
-  setSource(mesh: SourceInput | null, info: SourceInfo | null): void {
-    this.model.geometry.dispose()
+  setSource(mesh: SourceInput | null, info: SourceInfo | null, coat: Coat | null): void {
+    this.coat = coat
     this.source = info
     this.sourceMesh = mesh && info ? mesh : null
-    this.modelSmooth = this.edgesMade = false
-    this.model.material.flatShading = this.model.material.needsUpdate = true
+    this.edgesMade = false
+    this.modelShown = ''
     if (mesh && info) {
-      const geometry = new BufferGeometry()
-      geometry.setAttribute('position', new BufferAttribute(mesh.positions, 3))
-      geometry.setIndex(new BufferAttribute(mesh.indices, 1))
-      this.model.geometry = geometry
       const [x, y, z] = centreOf(info), p = mesh.positions
       let most = 0
       for (let i = 0; i < p.length; i += 3) most = Math.max(most, (p[i] - x) ** 2 + (p[i + 1] - y) ** 2 + (p[i + 2] - z) ** 2)
@@ -125,6 +127,14 @@ export class Viewport {
       this.controls.target.set(0, 0, 0)
       this.frame()
     }
+    this.show()
+  }
+
+  /** What the model that is loaded is painted with, when that has changed. */
+  setCoat(coat: Coat | null): void {
+    if (coat === this.coat) return
+    this.coat = coat
+    this.modelShown = ''
     this.show()
   }
 
@@ -246,11 +256,20 @@ export class Viewport {
     this.modelEdges.geometry = geometry
   }
 
-  /** Gives the model the geometry that its shading needs: made anew only when the shading changes. */
+  /** Gives the model the geometry and the materials that its look needs: made anew only when that changes. */
   private shadeModel(): void {
-    const mesh = this.sourceMesh, smooth = this.view.sourceSmooth
-    if (!mesh || smooth === this.modelSmooth) return
-    this.modelSmooth = smooth
+    const mesh = this.sourceMesh, smooth = this.view.sourceSmooth, coat = this.view.sourcePaint ? this.coat : null
+    const shown = `${smooth ? 'smooth' : 'flat'}, ${coat ? 'textures' : 'plain'}`
+    if (!mesh || shown === this.modelShown) return
+    this.modelShown = shown
+    disposeCoat(this.coated)
+    this.coated = coat ? coatMaterials(coat, this.modelNearer, Math.min(8, this.renderer.capabilities.getMaxAnisotropy()), !smooth) : []
+    this.model.material = coat ? this.coated : this.plain
+    if (coat) {
+      this.model.geometry.dispose()
+      this.model.geometry = coatGeometry(mesh, coat, smooth)
+      return
+    }
     const geometry = new BufferGeometry()
     if (smooth) {
       const { positions, normals } = smoothTriangles(mesh.positions, mesh.indices)
@@ -262,8 +281,8 @@ export class Viewport {
     }
     this.model.geometry.dispose()
     this.model.geometry = geometry
-    this.model.material.flatShading = !smooth
-    this.model.material.needsUpdate = true
+    this.plain.flatShading = !smooth
+    this.plain.needsUpdate = true
   }
 
   setView(view: ViewSettings): void {
@@ -338,7 +357,8 @@ export class Viewport {
     this.observer.disconnect()
     this.controls.dispose()
     this.model.geometry.dispose()
-    this.model.material.dispose()
+    this.plain.dispose()
+    disposeCoat(this.coated)
     this.modelEdges.geometry.dispose()
     this.modelEdges.material.dispose()
     this.quads.dispose()

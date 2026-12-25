@@ -12,6 +12,8 @@ import { loadModelFiles } from './io/loadFile'
 import type { LoadedModel } from './io/loadFile'
 import { addPictures as placePictures, isPicture } from './io/paint'
 import type { PaintPlan } from './io/paint'
+import { showsPaint } from './viewport/painted'
+import type { Coat } from './viewport/painted'
 import { mergeParams, parseParams } from './params'
 
 export type Status = 'empty' | 'loading' | 'running' | 'rebuilding' | 'baking' | 'done' | 'error'
@@ -69,6 +71,20 @@ export const useAppStore = defineStore('app', () => {
   /** What the model is painted with; null when its file has no texture places and no colours. */
   const paint = shallowRef<PaintPlan | null>(null)
   const hasTexturePlaces = ref(false)
+  /** The same for the viewport; null when there is nothing of it to see. */
+  const coat = shallowRef<Coat | null>(null)
+  let wholeCoat: Coat | null = null
+  function putOn(next: Coat | null): void {
+    wholeCoat = next && markRaw(next)
+    coat.value = wholeCoat && showsPaint(wholeCoat) ? wholeCoat : null
+  }
+  /** What the user should know about the model, though it is no error. */
+  const notice = ref<string | null>(null)
+  function noteMissing(name: string, plan: PaintPlan): void {
+    const missing = plan.slots.filter(slot => !slot.ready).length, them = missing === 1 ? 'it' : 'them'
+    const how = /\.fbx$/i.test(name) ? ` In Blender, export with Path Mode on Copy and the box button next to it (Embed Textures) on.` : ''
+    notice.value = missing > 0 ? `"${name}" only names its ${missing === 1 ? 'texture' : `${missing} textures`}: the ${missing === 1 ? 'picture is' : 'pictures are'} not in the file.${how} Or drop ${them} here.` : null
+  }
   watch(mesh, () => { baked.value = null })
 
   const params = ref<Params>(parseParams(readStorage(PARAMS_KEY)))
@@ -239,8 +255,14 @@ export const useAppStore = defineStore('app', () => {
     if (!hasTexturePlaces.value) throw new Error('This model has no texture coordinates (UVs), so a picture has no place on it.')
     const model = source.value, { plan, left } = await placePictures(paint.value, files, true)
     if (source.value !== model) return
+    if (wholeCoat) {
+      const pictures = [...wholeCoat.pictures]
+      for (const { at, picture } of plan.fresh) pictures[at] = { ...picture, pixels: picture.pixels.slice() }
+      putOn({ skin: wholeCoat.skin, materials: plan.materials, pictures })
+    }
     await client.setPaint(plan.materials, plan.fresh)
     paint.value = markRaw({ ...plan, fresh: [] })
+    noteMissing(model.name, plan)
     if (left.length > 0) error.value = `No material had a place for ${left.map(name => `"${name}"`).join(', ')}.`
   }
 
@@ -314,7 +336,7 @@ export const useAppStore = defineStore('app', () => {
     const token = ++loadToken
     const superseded = (): Error => new Error('Another model was loaded instead.')
     status.value = 'loading'
-    error.value = null
+    error.value = notice.value = null
     progress.pass = 0
     onProgress('Reading the file', 0)
     let handedOver = false
@@ -324,6 +346,13 @@ export const useAppStore = defineStore('app', () => {
       if (token !== loadToken) throw superseded()
       const { name, positions, indices, skin, paint: plan } = input
       const visible: SourceInput = { name, positions: positions.slice(), indices: indices.slice() }
+      // The engine takes what it is given: the viewport has copies.
+      const pictures: Coat['pictures'] = []
+      for (const { at, picture } of plan?.fresh ?? []) pictures[at] = { ...picture, pixels: picture.pixels.slice() }
+      const own: Coat | null = plan && skin && (skin.uvs || skin.colors || plan.materials.length > 1) ? {
+        materials: plan.materials, pictures,
+        skin: { uvs: skin.uvs?.slice() ?? null, normals: skin.normals?.slice() ?? null, colors: skin.colors?.slice() ?? null, material: skin.material?.slice() ?? null },
+      } : null
       handedOver = true
       runToken++
       latestRun = null
@@ -333,8 +362,10 @@ export const useAppStore = defineStore('app', () => {
       if (token !== loadToken) throw superseded()
       forgetModel()
       if (plan) await client.setPaint(plan.materials, plan.fresh)
-      paint.value = plan && skin && (skin.uvs || skin.colors || plan.materials.length > 1) ? markRaw({ ...plan, fresh: [] }) : null
-      hasTexturePlaces.value = skin?.uvs != null
+      paint.value = plan && own ? markRaw({ ...plan, fresh: [] }) : null
+      hasTexturePlaces.value = own?.skin.uvs != null
+      putOn(own)
+      if (plan) noteMissing(name, plan)
       sourceMesh.value = markRaw(visible)
       source.value = markRaw(info)
       status.value = 'done'
@@ -350,6 +381,7 @@ export const useAppStore = defineStore('app', () => {
           sourceMesh.value = null
           forgetModel()
           paint.value = null
+          putOn(null)
         }
       }
       throw reason
@@ -381,7 +413,7 @@ export const useAppStore = defineStore('app', () => {
 
   return {
     source, sourceMesh, status, error, progress, fluid, stats, settled, mesh, params, autoRun,
-    canBrush, undoCount, redoCount, baked, look, bakeSettings, paint, hasTexturePlaces,
+    canBrush, undoCount, redoCount, baked, look, bakeSettings, paint, hasTexturePlaces, coat, notice,
     setParams, resetParams, run, runQuietly, cancel, rebuild, rebuildQuietly, loadFiles, loadSample, exportObj,
     bake, bakeQuietly, bakeFiles, addPictures, brush, undo, redo, dismissError,
   }
@@ -391,8 +423,9 @@ export type AppStore = ReturnType<typeof useAppStore>
 
 /** How things are shown. None of it reaches the engine. */
 export interface ViewSettings {
-  original: boolean          // off: nothing of the model is drawn, whatever the three below say
+  original: boolean          // off: nothing of the model is drawn, whatever those below say
   source: boolean            // its faces
+  sourcePaint: boolean       // the faces with their textures and colours, if there are any
   sourceEdges: boolean       // the edges of its triangles
   sourceSmooth: boolean      // shaded smooth, except across hard edges; else flat
   fluid: boolean             // off: nothing of the fluid is drawn, whatever those below say
@@ -409,7 +442,7 @@ export interface ViewSettings {
 }
 
 export const DEFAULT_VIEW: Readonly<ViewSettings> = {
-  original: true, source: true, sourceEdges: false, sourceSmooth: false,
+  original: true, source: true, sourcePaint: true, sourceEdges: false, sourceSmooth: false,
   fluid: true, spheres: true, squares: true, anchors: true, links: true, fluidOnMesh: false,
   rebuilt: true, quads: true, edges: true, smooth: false, bakedEdges: false,
 }

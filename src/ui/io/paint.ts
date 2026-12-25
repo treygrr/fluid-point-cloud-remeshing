@@ -112,11 +112,13 @@ export function readPaint(materials: readonly ThreeMaterial[], missing: readonly
 // ---- Adding -------------------------------------------------------------------------------------------------------
 
 const WORDS: [PictureKind, RegExp][] = [
-  ['normal', /normal|nrm|nor(?![a-z])|_n$/], ['roughness', /rough|_r$/], ['metalness', /metal|_m$/], ['emissive', /emis|glow/],
+  ['normal', /norm|nrm|nor(?![a-z])|_n$/], ['roughness', /rough|_r$/], ['metalness', /metal|_m$/], ['emissive', /emis|glow/],
   ['color', /colou?r|albedo|diff|base|_[acd]$/],
 ]
 /** Maps that a material has no use for here: they are baked anew, or are something else than what these five say. */
-const OTHER = /occlu|(^|[^a-z])ao([^a-z]|$)|height|displ|distance|depth|bump|mask|specular|gloss|opacity|alpha|packed|orm([^a-z]|$)/
+const OTHER = /occlu|(^|[^a-z])ao([^a-z]|$)|height|displ|distance|depth|bump|mask|specular|gloss|opacity|alpha|packed/
+/** Occlusion, roughness and metalness in one picture: red, green and blue. */
+const THREE_IN_ONE = /(^|[^a-z])(orm|arm|metallic-?_?roughness)([^a-z]|$)/
 const kindOf = (name: string): PictureKind | null => WORDS.find(([, words]) => words.test(stem(name)))?.[0] ?? null
 
 /** Puts pictures where they belong: to the missing one of their name, else to the missing one of their kind, else to
@@ -126,6 +128,15 @@ export async function addPictures(plan: PaintPlan, files: readonly File[], repla
   const materials = plan.materials.map(m => ({ ...m, maps: { ...m.maps } })), slots = plan.slots.map(s => ({ ...s })), fresh: PaintPlan['fresh'] = [], left: string[] = []
   for (const file of files.filter(isPicture)) {
     let at = slots.findIndex(s => stem(s.name) === stem(file.name))
+    if (at < 0 && THREE_IN_ONE.test(stem(file.name))) {
+      const bare = materials.filter(m => !m.maps.roughness && !m.maps.metalness)
+      if (bare.length === 0) { left.push(file.name); continue }
+      at = slots.length
+      slots.push({ name: file.name, kind: 'roughness', ready: true })
+      fresh.push({ at, picture: await openPicture(file) })
+      for (const m of bare) { m.maps.roughness = m.maps.metalness = { picture: at, repeat: true, matrix: [1, 0, 0, 0, -1, 1] }; m.roughness = m.metalness = 1 }
+      continue
+    }
     if (at < 0 && OTHER.test(stem(file.name))) { left.push(file.name); continue }
     const open = slots.filter(s => !s.ready)
     const kind = kindOf(file.name) ?? (open.length === 1 ? open[0].kind : 'color')

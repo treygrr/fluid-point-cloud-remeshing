@@ -50,7 +50,8 @@ let detachBrush: (() => void) | undefined
 const brushing = computed(() => brush.tool !== 'orbit' && store.canBrush)
 watch(brushing, on => viewport.value?.setBrushing(on))
 
-watch(() => store.sourceMesh, () => viewport.value?.setSource(store.sourceMesh, store.source))
+watch(() => store.sourceMesh, () => viewport.value?.setSource(store.sourceMesh, store.source, store.coat))
+watch(() => store.coat, () => viewport.value?.setCoat(store.coat))
 watch(() => store.fluid, () => viewport.value?.setFluid(store.fluid))
 watch(() => store.mesh, () => viewport.value?.setMesh(store.mesh))
 watch(() => store.baked, () => viewport.value?.setBaked(store.baked))
@@ -68,7 +69,7 @@ onMounted(() => {
   window.addEventListener('keydown', onKey)
   const vp = viewport.value
   vp.setView(view.settings)
-  vp.setSource(store.sourceMesh, store.source)
+  vp.setSource(store.sourceMesh, store.source, store.coat)
   vp.setFluid(store.fluid)
   vp.setMesh(store.mesh)
   vp.setBaked(store.baked)
@@ -165,6 +166,10 @@ defineExpose({ viewport })
         <span>{{ store.error }}</span>
         <button class="btn small" @click="store.dismissError()">Close</button>
       </div>
+      <div v-else-if="store.notice" class="error notice" role="status" data-role="notice">
+        <span>{{ store.notice }}</span>
+        <button class="btn small" @click="store.notice = null">Close</button>
+      </div>
     </div>
 
     <footer class="status" data-role="status">
@@ -193,6 +198,7 @@ defineExpose({ viewport })
 .error { position: absolute; left: 50%; top: 52px; transform: translateX(-50%); display: flex; align-items: center;
   gap: 12px; width: max-content; max-width: calc(100% - 32px); padding: 8px 10px 8px 12px; background: #4a2522;
   border: 1px solid var(--bad); border-radius: 5px; user-select: text; -webkit-user-select: text; }
+.notice { background: var(--panel-raised); border-color: var(--warn); max-width: min(620px, calc(100% - 32px)); line-height: 1.45; }
 .status { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) 120px 70px 110px; align-items: center;
   gap: 10px; padding: 0 10px; background: var(--panel); border-top: 1px solid var(--line); white-space: nowrap; }
 .status > span { overflow: hidden; text-overflow: ellipsis; }

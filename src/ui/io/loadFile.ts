@@ -2,6 +2,7 @@
 import { BufferAttribute, Color, ColorManagement, Group, LoadingManager, Mesh, SRGBColorSpace } from 'three'
 import type { BufferGeometry, Object3D } from 'three'
 import type { SourceInput } from '../../engine/types'
+import { takePictures } from './fbxPictures'
 import { mergeMeshes } from './mergeMeshes'
 import { addPictures, isPicture, missingPicture, pictureNamed, readPaint, type PaintPlan } from './paint'
 
@@ -31,6 +32,7 @@ export async function loadModelFiles(files: readonly File[]): Promise<LoadedMode
 
   const urls: string[] = []
   const missing: string[] = [], lost: string[] = [], used = new Set<File>()
+  let packed: File[] = []
   const manager = new LoadingManager()
   // The pictures go on loading after the model is there.
   let loading = false, loaded = (): void => undefined
@@ -43,8 +45,8 @@ export async function loadModelFiles(files: readonly File[]): Promise<LoadedMode
   manager.onLoad = () => { loading = false; loaded() }
   manager.setURLModifier(url => {
     if (/^(data|blob):/.test(url)) return url
-    const name = decodeURIComponent(url).split(/[\\/]/).pop() ?? ''
-    const part = files.find(f => f.name === name) ?? pictureNamed(files, name)
+    const name = plainly(url).split(/[\\/]/).pop() ?? ''
+    const part = files.find(f => f.name === name) ?? pictureNamed(files, name) ?? pictureNamed(packed, name)
     if (part) {
       used.add(part)
       const partUrl = URL.createObjectURL(part)
@@ -58,7 +60,9 @@ export async function loadModelFiles(files: readonly File[]): Promise<LoadedMode
   })
 
   try {
-    const root = await parse(extension, await file.arrayBuffer(), manager, files), mesh = mergeMeshes(root)
+    const data = await file.arrayBuffer()
+    if (extension === 'fbx') packed = takePictures(data)
+    const root = await parse(extension, data, manager, [...files, ...packed]), mesh = mergeMeshes(root)
     if (!mesh) throw new NoMesh(`"${file.name}" holds no mesh: there is not a single triangle in it.`)
     const { positions, indices, skin, materials } = mesh
     await pictures()
@@ -81,6 +85,11 @@ export async function loadModelFiles(files: readonly File[]): Promise<LoadedMode
 }
 
 class NoMesh extends Error {}
+
+/** A name as it is on the disk. In some files a % is only a %. */
+function plainly(url: string): string {
+  try { return decodeURIComponent(url) } catch { return url }
+}
 
 /** The loaders are fetched when they are first needed. */
 async function parse(extension: Extension, data: ArrayBuffer, manager: LoadingManager, files: readonly File[]): Promise<Object3D> {

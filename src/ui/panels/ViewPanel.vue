@@ -13,6 +13,7 @@ interface Group { title: string; all?: Key; help?: string; switches: Switch[] }
 const GROUPS: Group[] = [
   { title: 'Original Mesh', all: 'original', help: 'Shows or hides all of the mesh that was loaded.', switches: [
     { key: 'source', label: 'Faces', help: 'The faces of the original mesh.' },
+    { key: 'sourcePaint', label: 'Textures', help: 'The textures and colors of the original mesh, if its file has any.', needs: 'source' },
     { key: 'sourceEdges', label: 'Edges', help: 'The edges of its triangles, in blue. Alone they are a wireframe.' },
     { key: 'sourceSmooth', label: 'Smooth', help: 'Smooth shading. Hard edges stay hard.' },
   ] },
