@@ -51,9 +51,6 @@ export class BakedLayer {
     this.dress()
   }
 
-  /** Whether anything has been baked onto the mesh that is there now. */
-  get any(): boolean { return this.baked !== null }
-
   get shows(): boolean {
     return this.baked !== null && this.look !== 'plain' && (this.look === 'all' || this.baked.maps[this.look] !== undefined)
   }

@@ -5,11 +5,11 @@ import type { Viewport } from './Viewport'
 const REACH = 14                 // pixels of the window
 
 /** Returns what takes it off again. */
-export function attachLoops(host: HTMLElement, viewport: Viewport, app: AppStore): () => void {
+export function attachLoops(host: HTMLElement, viewport: Viewport, app: AppStore, active: () => boolean): () => void {
   let held: { name: string; at: number } | null = null, pointer = -1, frame = 0, last: PointerEvent | null = null
 
   function down(e: PointerEvent): void {
-    if (held || e.button !== 0 || e.altKey || !app.adjusting) return
+    if (held || e.button !== 0 || e.altKey || !active()) return
     const place = viewport.pickModel(e.clientX, e.clientY)
     held = place && viewport.loops.near(place, REACH * viewport.pixelSize(place))
     if (!held) return

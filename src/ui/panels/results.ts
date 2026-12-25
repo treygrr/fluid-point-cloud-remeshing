@@ -1,9 +1,15 @@
-// What the results panel says: every figure of Stats as a line with its unit, in groups, and which of them warn.
+// What the info of a view and the overview say: every figure as a line with its unit, in groups, and which of them warn.
+import type { Baked, MapKind } from '../../engine/bake/types'
 import type { SourceInfo, Stats } from '../../engine/types'
 import { count, milliseconds, percent, ratio, short } from '../format'
+import type { ViewName } from '../steps'
 
 export interface ResultLine { label: string; value: string; help?: string; warn?: boolean }
-export interface ResultSection { title: string; note?: string; lines: ResultLine[] }
+export interface ResultSection { title: string; lines: ResultLine[] }
+
+export const MAP_LABELS: Record<MapKind, string> = {
+  normal: 'Normals', distance: 'Distance', occlusion: 'Occlusion', color: 'Color', roughness: 'Roughness', metalness: 'Metalness', emissive: 'Glow',
+}
 
 /** Shown for a figure that there is none of yet, so that the lines are there from the start and nothing jumps. */
 export const NONE = '–'
@@ -12,14 +18,33 @@ const STOPPED: Record<Stats['stopped'], string> = { settled: 'At rest', cancelle
 
 const OF_SIZE = 'In percent of the size of the model.'
 
-/** The groups Fluid, Rebuilt Mesh and Run. `rebuilt` says whether the figures of the mesh are there; `running` while
- *  the rounds of a run still come in. */
-export function resultSections(stats: Stats | null, rebuilt: boolean, running: boolean): ResultSection[] {
+/** What is known about what a view shows. `rebuilt` says whether the figures of the mesh are there; `running` while the
+ *  rounds of a run still come in. */
+export function viewSections(view: ViewName, source: SourceInfo | null, stats: Stats | null, rebuilt: boolean, baked: Baked | null, running: boolean): ResultSection[] {
   const from = (s: Stats | null) =>
     (label: string, read: (s: Stats) => string, help?: string, warn?: (s: Stats) => boolean): ResultLine =>
       ({ label, value: s ? read(s) : NONE, help, warn: s ? warn?.(s) ?? false : false })
   const fluid = from(stats), mesh = from(rebuilt ? stats : null), run = from(stats)
-  return [
+  if (view === 'base') return [{ title: 'Model', lines: modelLines(source, stats) }]
+  if (view === 'baked') return [{ title: 'Baked Maps', lines: bakedLines(baked) }]
+  const meshed: ResultSection[] = [
+    { title: 'New Mesh', lines: [
+      mesh('Quads', s => count(s.quads)),
+      mesh('Vertices', s => count(s.vertices)),
+      mesh('Anchors bonded', s => percent(s.bonded),
+        'Anchors that lie with three others, or on a hold: there four squares meet in one vertex.'),
+      mesh('Squares kept', s => percent(s.whole), 'Squares of the fluid that are a face of the mesh as they are.'),
+      mesh('Regular', s => percent(s.regular), 'Inner vertices with four edges.'),
+      mesh('Squareness', s => ratio(s.sineMean, 3),
+        'The mean over the quads of the sine of their sharpest corner: 1 is all right angles.'),
+      mesh('Weak', s => percent(s.weak), 'Quads with a corner sharper than 30 degrees or flatter than 150.'),
+      mesh('Folded', s => count(s.folded), 'Quads that face against the model.', s => s.folded > 0),
+      mesh('Off the surface', s => `${short(s.distMax)} % of size`,
+        `The vertex furthest from the surface of the model. ${OF_SIZE}`),
+      mesh('Built in', s => milliseconds(s.msRebuild)),
+    ] },
+  ]
+  const flowing: ResultSection[] = [
     { title: 'Fluid', lines: [
       fluid('Spheres', s => count(s.spheres), 'The spheres of the fluid. Each holds a square, and its four anchors are the corners of the square.'),
       fluid('In the film', s => s.spheres > 0 ? percent(1 - s.loose / s.spheres) : NONE,
@@ -40,21 +65,6 @@ export function resultSections(stats: Stats | null, rebuilt: boolean, running: b
       fluid('Fully connected', s => percent(s.connected),
         'Spheres connected to another sphere, or to an end of the model, on all four sides of their square.'),
     ] },
-    { title: 'Rebuilt Mesh', note: stats && !rebuilt ? 'not rebuilt yet' : undefined, lines: [
-      mesh('Quads', s => count(s.quads)),
-      mesh('Vertices', s => count(s.vertices)),
-      mesh('Anchors bonded', s => percent(s.bonded),
-        'Anchors that lie with three others, or on a hold: there four squares meet in one vertex.'),
-      mesh('Squares kept', s => percent(s.whole), 'Squares of the fluid that are a face of the mesh as they are.'),
-      mesh('Regular', s => percent(s.regular), 'Inner vertices with four edges.'),
-      mesh('Squareness', s => ratio(s.sineMean, 3),
-        'The mean over the quads of the sine of their sharpest corner: 1 is all right angles.'),
-      mesh('Weak', s => percent(s.weak), 'Quads with a corner sharper than 30 degrees or flatter than 150.'),
-      mesh('Folded', s => count(s.folded), 'Quads that face against the model.', s => s.folded > 0),
-      mesh('Off the surface', s => `${short(s.distMax)} % of size`,
-        `The vertex furthest from the surface of the model. ${OF_SIZE}`),
-      mesh('Rebuilt in', s => milliseconds(s.msRebuild)),
-    ] },
     { title: 'Run', lines: [
       running
         ? { label: 'Ended', value: NONE, warn: false }
@@ -68,6 +78,7 @@ export function resultSections(stats: Stats | null, rebuilt: boolean, running: b
       run('Simulating', s => milliseconds(s.msFluid)),
     ] },
   ]
+  return view === 'mesh' ? meshed : flowing
 }
 
 /** What is known about the model. Its typical edge comes with the stats of a run. */
@@ -83,5 +94,18 @@ export function modelLines(source: SourceInfo | null, stats: Stats | null): Resu
     { label: 'Open edges', value: read(i => i.closed ? 'None, closed' : count(i.boundaryEdges)) },
     { label: 'Parts', value: read(i => count(i.components)) },
     { label: 'Prepared in', value: read(i => milliseconds(i.prepareMs)) },
+  ]
+}
+
+const bakedLines = (baked: Baked | null): ResultLine[] => {
+  const read = (value: (b: Baked) => string): string => baked ? value(baked) : NONE
+  return [
+    { label: 'Maps', value: read(b => Object.keys(b.maps).length.toString()), help: baked ? Object.keys(baked.maps).map(kind => MAP_LABELS[kind as MapKind]).join(', ') : undefined },
+    { label: 'Map size', value: read(b => `${b.size} × ${b.size}`) },
+    { label: 'Pieces', value: read(b => count(b.charts)), help: 'The pieces that the mesh was cut into to lie flat on the texture.' },
+    { label: 'Texture used', value: read(b => percent(b.used)), help: 'The share of the texture that the mesh covers.' },
+    { label: 'Rays that missed', value: read(b => percent(b.missed)),
+      help: 'Texels for which no ray met the original, so that the nearest place of it was taken. If this is high, set a larger Ray Reach.' },
+    { label: 'Baked in', value: read(b => milliseconds(b.ms)) },
   ]
 }

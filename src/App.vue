@@ -1,17 +1,25 @@
 <script setup lang="ts">
-// The shell: where the bar, the panels and the viewport sit, and dropping a file anywhere.
+// The shell: the steps on top, what the step is set with beside the view, and dropping a file anywhere.
 import { onBeforeUnmount, onMounted, ref } from 'vue'
-import SettingsPanel from './ui/panels/SettingsPanel.vue'
-import SidePanel from './ui/panels/SidePanel.vue'
-import { useAppStore } from './ui/store'
+import { accepted, filePicker } from './ui/files'
 import { installTestHooks } from './ui/installTestHooks'
-import TopBar from './ui/TopBar.vue'
+import StepPanel from './ui/panels/StepPanel.vue'
+import StepActions from './ui/StepActions.vue'
+import StepBar from './ui/StepBar.vue'
+import { useAppStore } from './ui/store'
 import ViewportPane from './ui/viewport/ViewportPane.vue'
+import WarningDialog from './ui/WarningDialog.vue'
 
 const store = useAppStore()
 const pane = ref<InstanceType<typeof ViewportPane> | null>(null)
 const dropping = ref(false)
 installTestHooks(store, () => pane.value?.viewport ?? null)
+
+function onPick(event: Event): void {
+  const input = event.target as HTMLInputElement, files = [...(input.files ?? [])]
+  input.value = ''                                 // so that the same file can be picked again
+  if (files.length > 0) store.openFiles(files)
+}
 
 // dragenter and dragleave also come from every element inside, hence the look at relatedTarget: it is null when the
 // pointer leaves the window.
@@ -30,7 +38,7 @@ function onDrop(event: DragEvent): void {
   if (!hasFiles(event)) return
   event.preventDefault()
   const files = [...(event.dataTransfer?.files ?? [])]
-  store.loadFiles(files).catch(() => undefined)              // the store shows what went wrong
+  if (files.length > 0) store.openFiles(files)
 }
 
 onMounted(() => {
@@ -49,19 +57,22 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="app">
-    <TopBar class="top" />
-    <aside class="left"><SettingsPanel /></aside>
-    <ViewportPane ref="pane" />
-    <SidePanel />
-    <div v-if="dropping" class="drop" data-role="drop"><b>Drop to load the model</b></div>
+    <StepBar class="steps" />
+    <StepPanel class="panel" />
+    <StepActions class="actions" />
+    <ViewportPane ref="pane" class="view" />
+    <input :ref="el => { filePicker = el as HTMLInputElement | null }" type="file" multiple hidden :accept="accepted()" data-role="file" @change="onPick">
+    <WarningDialog />
+    <div v-if="dropping" class="drop" data-role="drop"><b>Drop to open the model</b></div>
   </div>
 </template>
 
 <style scoped>
-.app { display: grid; height: 100%; grid-template: 42px minmax(0, 1fr) / 312px minmax(0, 1fr) 270px; }
-.top { grid-column: 1 / -1; }
-.left { min-height: 0; overflow-y: auto; scrollbar-gutter: stable; scrollbar-width: thin; background: var(--panel);
-  border-right: 1px solid var(--line); }
-.drop { position: fixed; inset: 8px; z-index: 10; display: grid; place-items: center; font-size: 18px;
+.app { display: grid; height: 100%; grid-template: 'steps steps' 52px 'panel view' minmax(0, 1fr) 'actions view' auto / 312px minmax(0, 1fr); }
+.steps { grid-area: steps; }
+.panel { grid-area: panel; border-right: 1px solid var(--line); }
+.actions { grid-area: actions; border-top: 1px solid var(--line); border-right: 1px solid var(--line); }
+.view { grid-area: view; }
+.drop { position: fixed; inset: 8px; z-index: 30; display: grid; place-items: center; font-size: 18px;
   background: #1a1d23cc; border: 2px dashed var(--accent); border-radius: 8px; pointer-events: none; }
 </style>

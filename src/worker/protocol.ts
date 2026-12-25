@@ -12,6 +12,9 @@ export type ToWorker =
   | { type: 'rebuild'; id: number }
   | { type: 'brush'; id: number; event: BrushEvent }
   | { type: 'history'; id: number; step: -1 | 1 }
+  | { type: 'replay'; id: number; events: BrushEvent[] }
+  | { type: 'setAside'; id: number }
+  | { type: 'bringBack'; id: number }
   | { type: 'exportObj'; id: number }
   | { type: 'paint'; id: number; materials: Material[]; pictures: { at: number; picture: Picture }[] }
   | { type: 'bake'; id: number; settings: BakeSettings }
@@ -25,6 +28,8 @@ export type FromWorker =
   | { type: 'snapshot'; id: number; pass: number; final: boolean; mesh: Snapshot; stats: Stats }
   | { type: 'rebuilt'; id: number; mesh: Snapshot; stats: Stats }
   | { type: 'brushed'; id: number; mesh: Snapshot; undo: number; redo: number; connected?: number }
+  | { type: 'kept'; id: number }
+  | { type: 'broughtBack'; id: number; mesh: Snapshot; stats: Stats; undo: number; redo: number }
   | { type: 'obj'; id: number; text: string }
   | { type: 'painted'; id: number }
   | { type: 'baked'; id: number; baked: Baked }

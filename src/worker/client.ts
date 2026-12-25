@@ -24,6 +24,9 @@ interface Pending {
   reject(error: Error): void
 }
 
+/** A plain copy: what the page holds may be reactive, and that cannot be sent to a worker. */
+const plainEvent = (event: BrushEvent): BrushEvent => ({ ...event, point: [...event.point], normal: [...event.normal], delta: [...event.delta] })
+
 export class EngineClient {
   private readonly port: WorkerPort
   private readonly pending = new Map<number, Pending>()
@@ -189,9 +192,30 @@ export class EngineClient {
 
   /** One event of a brush stroke on the fluid at rest: resolves with the fluid after it. */
   brush(event: BrushEvent): Promise<Brushed> {
-    // Plain copies: what the page holds may be reactive, and that cannot be sent to a worker.
-    const plain: BrushEvent = { ...event, point: [...event.point], normal: [...event.normal], delta: [...event.delta] }
-    return this.brushed(id => ({ type: 'brush', id, event: plain }))
+    return this.brushed(id => ({ type: 'brush', id, event: plainEvent(event) }))
+  }
+
+  /** Strokes that were made on another fluid of this model, once more on this one. */
+  replay(events: readonly BrushEvent[]): Promise<Brushed> {
+    return this.brushed(id => ({ type: 'replay', id, events: events.map(plainEvent) }))
+  }
+
+  /** Keeps the fluid at rest, with its strokes, while others are simulated. */
+  setAside(): Promise<void> {
+    return this.request<void>(id => ({ type: 'setAside', id }), (message, resolve) => {
+      if (message.type !== 'kept') return false
+      resolve()
+      return true
+    })
+  }
+
+  /** The fluid that was set aside is the fluid again. */
+  bringBack(): Promise<Brushed & { stats: Stats }> {
+    return this.request<Brushed & { stats: Stats }>(id => ({ type: 'bringBack', id }), (message, resolve) => {
+      if (message.type !== 'broughtBack') return false
+      resolve({ mesh: message.mesh, stats: message.stats, undo: message.undo, redo: message.redo })
+      return true
+    })
   }
 
   /** Takes the last stroke back (-1) or does it again (1). */

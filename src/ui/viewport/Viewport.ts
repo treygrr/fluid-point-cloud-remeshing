@@ -10,7 +10,7 @@ import type { Mirror, Snapshot, SourceInfo, SourceInput, Vec3 } from '../../engi
 import type { FaceLoop } from '../face/outlines'
 import { DEFAULT_VIEW } from '../store'
 import type { Look, ViewSettings } from '../store'
-import type { Pane } from './layout'
+import type { ViewName } from '../steps'
 import { BakedLayer } from './baked'
 import { coatGeometry, coatMaterials, disposeCoat } from './painted'
 import type { Coat } from './painted'
@@ -50,20 +50,15 @@ const centreOf = (info: SourceInfo): Vec3 => [
 /** The edges of the original mesh are blue, to be told from those of the quads: on its faces, and with none. */
 const MODEL_EDGE = { on: 0x2c5fa3, bare: 0x5f93d6 }
 
-/** A pane: a view of what there is, in a part of the canvas, with the element over it that the pointer turns it by. All of
- *  them look at the model from the same place. */
-interface PaneState extends Pane { pad: HTMLDivElement; controls: OrbitControls }
-
 export class Viewport {
   readonly scene = new Scene()
   readonly camera = new PerspectiveCamera(FOV, 1, 0.01, 100)
   readonly canvas: HTMLCanvasElement
 
   private readonly renderer: WebGLRenderer
-  private readonly panes = new Map<string, PaneState>()
-  private active: PaneState | null = null                    // where the pointer was last
-  private readonly target = new Vector3()                    // what the camera looks at and turns around
-  private orbiting = true
+  private readonly controls: OrbitControls
+  private shown: ViewName = 'base'
+  private fitted = 0               // the `fit` of the size that the canvas had last
   private readonly model: Mesh<BufferGeometry, MeshStandardMaterial | MeshStandardMaterial[]>
   private readonly plain: MeshStandardMaterial               // of the model without its textures
   private coat: Coat | null = null                           // the textures and colours of the model
@@ -125,76 +120,31 @@ export class Viewport {
     this.middle.visible = false
     this.middle.renderOrder = 5
 
-    // The camera is that of the pane under the pointer before the controls of it are asked: they reckon with its shape.
-    for (const type of ['pointermove', 'pointerdown', 'wheel'] as const) {
-      host.addEventListener(type, event => { this.activate(event.clientX, event.clientY) }, { capture: true, passive: true })
-    }
-    this.setPanes([{ view: 'base', x: 0, y: 0, w: 1, h: 1 }])
+    this.controls = new OrbitControls(this.camera, this.canvas)
+    this.controls.zoomToCursor = true
+    this.controls.mouseButtons = { LEFT: MOUSE.ROTATE, MIDDLE: MOUSE.PAN, RIGHT: MOUSE.PAN }
+    this.controls.addEventListener('change', () => this.requestRender())
 
     this.observer = new ResizeObserver(() => this.resize())
     this.observer.observe(host)
     this.resize()
   }
 
-  /** Which views are shown, and where. */
-  setPanes(panes: readonly Pane[]): void {
-    const before = this.panes.size > 0 ? this.fit() : 0
-    for (const [view, { pad, controls }] of this.panes) {
-      if (panes.some(p => p.view === view)) continue
-      controls.dispose(); pad.remove()
-      this.panes.delete(view)
-      if (this.active?.view === view) this.active = null
-    }
-    for (const pane of panes) {
-      let state = this.panes.get(pane.view)
-      if (!state) {
-        const pad = document.createElement('div')
-        pad.style.position = 'absolute'
-        this.host.appendChild(pad)
-        const controls = new OrbitControls(this.camera, pad)
-        controls.target = this.target
-        controls.zoomToCursor = true
-        controls.mouseButtons = { LEFT: MOUSE.ROTATE, MIDDLE: MOUSE.PAN, RIGHT: MOUSE.PAN }
-        controls.enabled = this.orbiting
-        controls.addEventListener('change', () => this.requestRender())
-        this.panes.set(pane.view, state = { ...pane, pad, controls })
-      }
-      Object.assign(state, pane)
-      Object.assign(state.pad.style, { left: `${pane.x * 100}%`, top: `${pane.y * 100}%`, width: `${pane.w * 100}%`, height: `${pane.h * 100}%` })
-    }
-    // As much of the model is seen as before.
-    if (before > 0 && this.source) this.camera.position.sub(this.target).multiplyScalar(this.fit() / before).add(this.target)
-    this.setLimits()
+  /** Which of the views is drawn. All of them look at the model from the same place. */
+  show(view: ViewName): void {
+    this.shown = view
     this.requestRender()
   }
 
   private setLimits(): void {
-    for (const { controls } of this.panes.values()) {
-      if (this.source) { controls.minDistance = this.source.diagonal * 0.01; controls.maxDistance = this.source.diagonal * 20 }
-      controls.update()
-    }
+    if (this.source) { this.controls.minDistance = this.source.diagonal * 0.01; this.controls.maxDistance = this.source.diagonal * 20 }
+    this.controls.update()
   }
 
-  /** How far away the camera has to be for all of the model to be seen in every pane, in radii of the model. */
+  /** How far away the camera has to be for all of the model to be seen, in radii of the model. */
   private fit(): number {
-    const vertical = (this.camera.fov * Math.PI) / 360, width = Math.max(1, this.host.clientWidth), height = Math.max(1, this.host.clientHeight)
-    let far = 0
-    for (const { w, h } of this.panes.values()) far = Math.max(far, 1.12 / Math.sin(Math.min(vertical, Math.atan((Math.tan(vertical) * w * width) / (h * height)))))
-    return far
-  }
-
-  private activate(clientX: number, clientY: number): { pane: PaneState; x: number; y: number; w: number; h: number } | null {
-    const box = this.canvas.getBoundingClientRect()
-    if (!(box.width > 0 && box.height > 0)) return null
-    const px = (clientX - box.left) / box.width, py = (clientY - box.top) / box.height
-    for (const pane of this.panes.values()) {
-      if (px < pane.x || py < pane.y || px >= pane.x + pane.w || py >= pane.y + pane.h) continue
-      this.active = pane
-      this.camera.aspect = (pane.w * box.width) / (pane.h * box.height)
-      this.camera.updateProjectionMatrix()
-      return { pane, x: (px - pane.x) / pane.w, y: (py - pane.y) / pane.h, w: pane.w * box.width, h: pane.h * box.height }
-    }
-    return null
+    const vertical = (this.camera.fov * Math.PI) / 360
+    return 1.12 / Math.sin(Math.min(vertical, Math.atan(Math.tan(vertical) * this.camera.aspect)))
   }
 
   /** `mesh` is kept and drawn from as it is. Frames the camera on the model, unless it is the one before made another. */
@@ -214,7 +164,7 @@ export class Viewport {
     }
     if (mesh && info && !same) {
       this.camera.position.set(0.55, 0.4, 1)
-      this.target.set(0, 0, 0)
+      this.controls.target.set(0, 0, 0)
       this.frame()
     }
     this.requestRender()
@@ -244,7 +194,8 @@ export class Viewport {
 
   /** The place on the model under a place of the window. */
   pickModel(clientX: number, clientY: number): Vec3 | null {
-    if (this.aimAt(clientX, clientY) !== 'base' || !this.source) return null
+    if (!this.source || (this.shown !== 'base' && this.shown !== 'fluid') || !this.aimAt(clientX, clientY)) return null
+    this.arrange()
     const hit = this.raycaster.intersectObject(this.model, false)[0]
     return hit ? hit.point.toArray() as Vec3 : null
   }
@@ -261,8 +212,8 @@ export class Viewport {
   frame(): void {
     if (!this.source) return
     const centre = new Vector3(...centreOf(this.source))
-    const direction = this.camera.position.clone().sub(this.target).normalize()
-    this.target.copy(centre)
+    const direction = this.camera.position.clone().sub(this.controls.target).normalize()
+    this.controls.target.copy(centre)
     this.camera.position.copy(centre).addScaledVector(direction, this.radius * this.fit())
     this.setLimits()
     this.requestRender()
@@ -296,36 +247,37 @@ export class Viewport {
 
   /** Looks at the model, or at a place of it, from a side. `nearer`: how many times closer than for all of it. */
   lookFrom(from: Vec3, nearer = 1, at?: Vec3): void {
-    this.camera.position.copy(this.target).add(new Vector3(...from))
+    this.camera.position.copy(this.controls.target).add(new Vector3(...from))
     this.frame()
-    const way = this.camera.position.clone().sub(this.target).divideScalar(nearer)
-    if (at) this.target.set(...at)
-    this.camera.position.copy(this.target).add(way)
+    const way = this.camera.position.clone().sub(this.controls.target).divideScalar(nearer)
+    if (at) this.controls.target.set(...at)
+    this.camera.position.copy(this.controls.target).add(way)
     this.setLimits()
     this.requestRender()
   }
 
   /** The sphere of the fluid under a place of the window, if the fluid is shown and one is there. */
   pick(clientX: number, clientY: number): Pick | null {
-    if (!this.fluid || this.aimAt(clientX, clientY) !== 'fluid') return null
+    if (!this.fluid || this.shown !== 'fluid' || !this.aimAt(clientX, clientY)) return null
     const { origin, direction } = this.raycaster.ray
     return pickSphere(this.fluid, origin.x, origin.y, origin.z, direction.x, direction.y, direction.z)
   }
 
-  /** Points the raycaster through a place of the window, and says which view is there. */
-  private aimAt(clientX: number, clientY: number): string | null {
-    const at = this.activate(clientX, clientY)
-    if (!at) return null
+  /** Points the raycaster through a place of the window. */
+  private aimAt(clientX: number, clientY: number): boolean {
+    const box = this.canvas.getBoundingClientRect()
+    if (!(box.width > 0 && box.height > 0)) return false
+    const at = new Vector2(((clientX - box.left) / box.width) * 2 - 1, 1 - ((clientY - box.top) / box.height) * 2)
     this.camera.updateMatrixWorld()
-    this.raycaster.setFromCamera(new Vector2(at.x * 2 - 1, 1 - at.y * 2), this.camera)
-    return at.pane.view
+    this.raycaster.setFromCamera(at, this.camera)
+    return true
   }
 
   /** Model units per pixel of the window, at the depth of a point. */
   pixelSize(point: Vec3): number {
     const forward = this.camera.getWorldDirection(new Vector3())
     const depth = new Vector3(point[0], point[1], point[2]).sub(this.camera.position).dot(forward)
-    return (2 * Math.max(depth, 0) * Math.tan((this.camera.fov * Math.PI) / 360)) / Math.max(1, this.canvas.clientHeight * (this.active?.h ?? 1))
+    return (2 * Math.max(depth, 0) * Math.tan((this.camera.fov * Math.PI) / 360)) / Math.max(1, this.canvas.clientHeight)
   }
 
   /** How far a move of the pointer by (dx, dy) pixels goes at the depth of `point`, in the plane of the screen. */
@@ -345,20 +297,14 @@ export class Viewport {
 
   /** Whether the pointer moves the camera: off for as long as a brush stroke lasts. */
   set orbit(on: boolean) {
-    this.orbiting = on
-    for (const { controls } of this.panes.values()) controls.enabled = on
+    this.controls.enabled = on
   }
 
   /** What is drawn: for tests. */
   counts(): { spheres: number; squares: number; anchors: number; links: number; quads: boolean; model: boolean } {
-    const out = { spheres: 0, squares: 0, anchors: 0, links: 0, quads: false, model: false }
-    for (const { view } of this.panes.values()) {
-      this.arrange(view)
-      if (this.spheres.object.visible) Object.assign(out, this.spheres.counts())
-      out.quads ||= this.quads.object.visible
-      out.model ||= this.model.visible
-    }
-    return out
+    this.arrange()
+    const fluid = this.spheres.object.visible ? this.spheres.counts() : { spheres: 0, squares: 0, anchors: 0, links: 0 }
+    return { ...fluid, quads: this.quads.object.visible, model: this.model.visible }
   }
 
   /** The edges of the triangles of the model: made when they are first shown. */
@@ -408,19 +354,19 @@ export class Viewport {
     this.requestRender()
   }
 
-  /** Shows what belongs to a view, and hides the rest. */
-  private arrange(name: string): void {
-    const { view } = this, base = name === 'base', fluid = name === 'fluid', loaded = this.source !== null
-    const mesh = this.hasQuads && (name === 'mesh' || (name === 'baked' && this.baked.any)), baked = mesh && name === 'baked' && this.baked.shows
+  /** Shows what belongs to the view, and hides the rest. Baked is the bare mesh until there are maps. */
+  private arrange(): void {
+    const { view, shown: name } = this, base = name === 'base', fluid = name === 'fluid', loaded = this.source !== null
+    const mesh = this.hasQuads && (name === 'mesh' || name === 'baked'), baked = mesh && name === 'baked' && this.baked.shows
     const behind = mesh && name === 'mesh' && view.meshBase
-    this.model.visible = loaded && ((base && (view.source || this.adjusting)) || (fluid && view.fluidBase) || behind)
+    this.model.visible = loaded && ((base && (view.source || this.adjusting)) || (fluid && (view.fluidBase || !this.fluid)) || behind)
     if (this.model.visible) this.shadeModel()
     this.modelEdges.visible = loaded && base && view.sourceEdges
     if (this.modelEdges.visible) this.makeModelEdges()
     this.modelEdges.material.color.set(view.source ? MODEL_EDGE.on : MODEL_EDGE.bare)
     this.middle.visible = base && this.asked
-    this.loops.object.visible = this.loops.some && loaded && ((base && (view.loops || this.adjusting)) || (fluid && view.loops))
-    this.loops.setHandles(base && this.adjusting, this.renderer.getPixelRatio())
+    this.loops.object.visible = this.loops.some && loaded && (base || fluid) && (view.loops || this.adjusting)
+    this.loops.setHandles(this.adjusting, this.renderer.getPixelRatio())
     const faces = mesh && (name === 'baked' ? !baked : view.quads), edges = mesh && (name === 'baked' ? view.bakedEdges : view.edges)
     this.quads.object.visible = faces || edges
     this.quads.show(faces, edges, !faces && !behind && !baked)
@@ -449,25 +395,19 @@ export class Viewport {
       this.camera.near = Math.max(distance - diagonal * 1.5, diagonal * 0.002)
       this.camera.far = distance + diagonal * 1.5
     }
-    const width = Math.max(1, this.host.clientWidth), height = Math.max(1, this.host.clientHeight), { renderer } = this
-    renderer.setScissorTest(true)
-    for (const { view, x, y, w, h } of this.panes.values()) {
-      // From the bottom up, as WebGL counts; whole pixels, so that no line is left between two panes.
-      const left = Math.round(x * width), right = Math.round((x + w) * width), top = Math.round(y * height), bottom = Math.round((y + h) * height)
-      if (right <= left || bottom <= top) continue
-      renderer.setViewport(left, height - bottom, right - left, bottom - top)
-      renderer.setScissor(left, height - bottom, right - left, bottom - top)
-      this.camera.aspect = (right - left) / (bottom - top)
-      this.camera.updateProjectionMatrix()
-      this.arrange(view)
-      this.spheres.setPane(h)
-      renderer.render(this.scene, this.camera)
-    }
+    this.camera.updateProjectionMatrix()
+    this.arrange()
+    this.renderer.render(this.scene, this.camera)
   }
 
   private resize(): void {
     const width = Math.max(1, this.host.clientWidth), height = Math.max(1, this.host.clientHeight)
     this.renderer.setSize(width, height)
+    this.camera.aspect = width / height
+    // As much of the model is seen as before, also when a phone is turned.
+    const fit = this.fit()
+    if (this.fitted > 0 && this.source) this.camera.position.sub(this.controls.target).multiplyScalar(fit / this.fitted).add(this.controls.target)
+    this.fitted = fit
     if (this.frameRequest) cancelAnimationFrame(this.frameRequest)
     this.frameRequest = 0
     this.render()                                  // at once: resizing has emptied the canvas
@@ -476,7 +416,7 @@ export class Viewport {
   dispose(): void {
     cancelAnimationFrame(this.frameRequest)
     this.observer.disconnect()
-    for (const { controls, pad } of this.panes.values()) { controls.dispose(); pad.remove() }
+    this.controls.dispose()
     this.model.geometry.dispose()
     this.plain.dispose()
     disposeCoat(this.coated)

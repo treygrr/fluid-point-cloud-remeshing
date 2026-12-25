@@ -74,3 +74,22 @@ select, .field {
 .group > summary::before { content: '▸'; display: inline-block; width: 13px; color: var(--text-dim); }
 .group[open] > summary::before { content: '▾'; }
 .group:not([open]):is(details) { padding-bottom: 2px; }
+
+/* The buttons that lead on, and round ones with a sign alone. */
+.btn.big { height: 34px; padding: 0 13px; border-radius: 5px; font-size: 13px; }
+.btn.round { width: 30px; height: 30px; padding: 0; border-radius: 50%; }
+.btn.plain { background: none; border-color: transparent; }
+
+/* Lines of a name and a figure. */
+.facts > div { display: flex; justify-content: space-between; gap: 12px; line-height: 20px; }
+.facts dt { color: var(--text-dim); white-space: nowrap; }
+.facts dd { overflow: hidden; text-align: right; text-overflow: ellipsis; white-space: nowrap; }
+.facts .warn { color: var(--warn); font-weight: 600; }
+
+/* A question over the view, in its corner. */
+.card { position: absolute; left: 16px; bottom: 16px; z-index: 2; display: grid; gap: 9px; width: min(430px, calc(100% - 32px));
+  padding: 13px 15px; background: var(--panel-raised); border: 1px solid var(--accent); border-radius: 7px; box-shadow: 0 8px 28px #0008; line-height: 1.45; }
+.card b { font-size: 14px; font-weight: 600; }
+.card p { color: var(--text-dim); }
+.card .answers { display: flex; gap: 7px; }
+.card .answers .btn { flex: 1; height: 32px; }

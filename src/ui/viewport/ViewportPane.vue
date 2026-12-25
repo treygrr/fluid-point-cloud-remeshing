@@ -1,17 +1,18 @@
 <script setup lang="ts">
-// The middle of the app: the three.js viewport with its view options and the progress of the run. Here the store
-// meets the viewport: what the store holds is handed over to be drawn.
+// The view of the model: the tabs, the eye and the info of the view that is shown, the brushes, and the three.js viewport.
+// Here the store meets the viewport: what the store holds is handed over to be drawn.
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { count } from '../format'
+import Icon from '../Icon.vue'
+import InfoPanel from '../panels/InfoPanel.vue'
 import SymmetryQuestion from '../panels/SymmetryQuestion.vue'
-import ViewMenu from '../panels/ViewMenu.vue'
+import ViewPanel from '../panels/ViewPanel.vue'
+import Popover from '../Popover.vue'
+import { VIEWS, infoOf, labelOf } from '../steps'
 import { BRUSH_SIZE, BRUSH_STRENGTH, useAppStore, useBrushStore, useViewStore } from '../store'
 import type { Tool } from '../store'
 import { attachBrush } from './brushInput'
 import { attachLoops } from './loopInput'
-import { stage } from './dock'
-import { VIEWS } from './layout'
-import PaneFrames from './PaneFrames.vue'
+import FaceQuestion from './FaceQuestion.vue'
 import ViewTabs from './ViewTabs.vue'
 import { Viewport } from './Viewport'
 
@@ -32,6 +33,7 @@ const TOOLS: readonly { tool: Tool; label: string; key: string; title: string }[
 
 function onKey(event: KeyboardEvent): void {
   const target = event.target
+  if (store.warning) return
   if (target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return
   if (target instanceof HTMLInputElement && target.type !== 'range' && target.type !== 'checkbox') return
   const key = event.key.toLowerCase()
@@ -45,8 +47,7 @@ function onKey(event: KeyboardEvent): void {
   if (key === '[') brush.resize(-1)
   else if (key === ']') brush.resize(1)
   if (event.repeat) return
-  if (key >= '1' && key <= '4') view.open(VIEWS[Number(key) - 1].view)
-  else if (key === '5') view.toggleAll()
+  if (key >= '1' && key <= '4') document.querySelector<HTMLElement>(`[data-view=${VIEWS[Number(key) - 1].view}]`)?.click()
   else if (key === 'home' || key === '.') viewport.value?.frame()
   else if (key === 'escape') brush.tool = 'orbit'
   else if (key === 'g' && store.canBrush) brush.tool = 'move'
@@ -56,14 +57,16 @@ function onKey(event: KeyboardEvent): void {
 let detachBrush: (() => void) | undefined, detachLoops: (() => void) | undefined
 /** A brush is chosen and there is a fluid to use it on. */
 const brushing = computed(() => brush.tool !== 'orbit' && store.canBrush)
-watch(brushing, on => { if (on) view.need('fluid') })
+/** The points of the loops can be taken: not while a brush is. */
+const adjusting = computed(() => store.adjusting && brush.tool === 'orbit')
 
-// Where one view is shown at a time, it is the one that something was made for last.
-watch(() => store.sourceMesh, () => view.follow('base'))
-watch(() => store.status, status => { if (status === 'running') view.follow('fluid') })
-watch(() => store.mesh, (mesh, before) => { if (mesh && !before && !brushing.value) view.follow('mesh') })
-watch(() => store.baked, baked => { if (baked) view.follow('baked'); else if (store.mesh && view.shows('baked')) view.follow('mesh') })
-watch(() => store.asking || store.adjusting, on => { if (on) view.need('base') })
+// The view follows the step, and what is made in it. What the user looks at in the meantime is up to the tabs.
+const own = computed(() => infoOf(store.step).view)
+watch(() => store.step, () => { brush.tool = 'orbit'; view.shown = own.value })
+watch(() => store.source, () => { view.shown = own.value })
+watch(() => store.status, status => { if (status === 'running') view.shown = 'fluid' })
+watch(() => store.baked, baked => { if (baked) view.shown = 'baked' })
+watch(brushing, on => { if (on) view.shown = 'fluid' })
 
 watch(() => store.sourceMesh, () => viewport.value?.setSource(store.sourceMesh, store.source, store.coat))
 watch(() => store.coat, () => viewport.value?.setCoat(store.coat))
@@ -73,8 +76,8 @@ watch(() => store.baked, () => viewport.value?.setBaked(store.baked))
 watch(() => store.look, () => viewport.value?.setLook(store.look))
 const middle = computed(() => (store.asking ? store.plane : null))
 watch(middle, plane => viewport.value?.setMiddle(plane), { flush: 'post' })
-watch([() => store.loopsUsed, () => store.adjusting], () => viewport.value?.setLoops(store.loopsUsed, store.adjusting))
-watch(() => view.panes, panes => viewport.value?.setPanes(panes))
+watch([() => store.loopsUsed, adjusting], () => viewport.value?.setLoops(store.loopsUsed, adjusting.value))
+watch(() => view.shown, shown => viewport.value?.show(shown))
 watch(view.settings, () => viewport.value?.setView(view.settings))
 
 onMounted(() => {
@@ -88,15 +91,15 @@ onMounted(() => {
   window.addEventListener('keydown', onKey)
   const vp = viewport.value
   vp.setView(view.settings)
-  vp.setPanes(view.panes)
+  vp.show(view.shown)
   vp.setSource(store.sourceMesh, store.source, store.coat)
   vp.setFluid(store.fluid)
   vp.setMesh(store.mesh)
   vp.setBaked(store.baked)
   vp.setLook(store.look)
   vp.setMiddle(middle.value)
-  vp.setLoops(store.loopsUsed, store.adjusting)
-  detachLoops = attachLoops(host.value, vp, store)
+  vp.setLoops(store.loopsUsed, adjusting.value)
+  detachLoops = attachLoops(host.value, vp, store, () => adjusting.value)
   detachBrush = attachBrush(host.value, vp, store, brush)
 })
 onBeforeUnmount(() => {
@@ -108,31 +111,11 @@ onBeforeUnmount(() => {
 })
 
 const busy = computed(() => store.status === 'running' || store.status === 'loading' || store.status === 'rebuilding' || store.status === 'baking')
-const statusText = computed(() => {
-  switch (store.status) {
-    case 'empty': return 'No model'
-    case 'loading': return `Loading: ${store.progress.stage}`
-    case 'running': return store.progress.stage || 'Running'
-    case 'rebuilding': return 'Rebuilding the Model'
-    case 'baking': return store.progress.stage || 'Baking'
-    case 'error': return 'Error'
-    case 'done':
-      if (store.asking) return 'Symmetry on or off?'
-      if (!store.stats) return 'Ready'
-      if (store.stats.stopped === 'cancelled') return 'Cancelled'
-      if (store.baked) return 'Baked'
-      return store.mesh ? 'Rebuilt' : 'Fluid at rest: ready to rebuild'
-  }
-  return ''
-})
-const figure = computed(() => {
-  if (!store.stats) return ''
-  return store.mesh ? `${count(store.stats.quads)} quads` : `${count(store.stats.spheres)} spheres`
-})
-/** The button for both meshes at once: on when both are smooth. */
-const smooth = computed({
-  get: () => view.settings.smooth && view.settings.sourceSmooth,
-  set: on => { view.settings.smooth = view.settings.sourceSmooth = on },
+/** What is still to be done before the view of the step has something to show. */
+const hint = computed(() => {
+  if (busy.value || view.shown !== own.value) return ''
+  if (store.step === 'fluid' && !store.fluid) return 'Press Simulate to fill the model with bubbles.'
+  return store.step === 'bake' && !store.baked ? 'Not baked yet: this is the plain mesh.' : ''
 })
 
 defineExpose({ viewport })
@@ -140,14 +123,19 @@ defineExpose({ viewport })
 
 <template>
   <main class="pane">
-    <div class="options">
+    <div class="tabbar">
+      <ViewTabs />
+      <span class="gap" />
+      <button class="btn round" aria-label="Show the whole model" title="Show the whole model (Home)" data-action="frame" :disabled="!store.source" @click="viewport?.frame()"><Icon name="frame" /></button>
+      <Popover :key="`eye-${view.shown}`" :title="`Show in ${labelOf(view.shown)}`" icon="eye" action="show"><ViewPanel :view="view.shown" /></Popover>
+      <Popover :key="`info-${view.shown}`" :title="`${labelOf(view.shown)} Info`" icon="info" action="info"><InfoPanel :view="view.shown" /></Popover>
+    </div>
+
+    <div v-if="store.canBrush" class="tools" data-role="tools">
       <span class="segmented" role="group" aria-label="Tool">
         <button
-          v-for="t in TOOLS" :key="t.tool" class="btn small" :class="{ on: brush.tool === t.tool }"
-          :aria-pressed="brush.tool === t.tool" :data-action="`tool-${t.tool}`"
-          :disabled="t.tool !== 'orbit' && !store.canBrush"
-          :title="t.tool === 'orbit' || store.canBrush ? `${t.title} (${t.key})` : 'Simulate the fluid first: the brushes work on the bubbles at rest.'"
-          @click="brush.tool = t.tool"
+          v-for="t in TOOLS" :key="t.tool" class="btn" :class="{ on: brush.tool === t.tool }" :aria-pressed="brush.tool === t.tool"
+          :data-action="`tool-${t.tool}`" :title="`${t.title} (${t.key})`" @click="brush.tool = t.tool"
         >{{ t.label }}</button>
       </span>
       <template v-if="brushing">
@@ -160,35 +148,20 @@ defineExpose({ viewport })
           <input v-model.number="brush.strength" type="range" :min="BRUSH_STRENGTH.least" :max="BRUSH_STRENGTH.most" step="0.05" data-role="brush-strength">
         </label>
       </template>
-      <button
-        v-if="store.undoCount > 0 || store.redoCount > 0 || brushing" class="btn small" data-action="undo"
-        :disabled="store.undoCount === 0 || !store.canBrush" title="Takes the last brush stroke back (Ctrl+Z, Cmd+Z)" @click="store.undo()"
-      >Undo</button>
-      <button
-        v-if="store.undoCount > 0 || store.redoCount > 0 || brushing" class="btn small" data-action="redo"
-        :disabled="store.redoCount === 0 || !store.canBrush" title="Does the stroke again (Shift+Ctrl+Z, Shift+Cmd+Z)" @click="store.redo()"
-      >Redo</button>
-      <span class="gap" />
-      <button
-        class="btn small" :class="{ on: smooth }" :aria-pressed="smooth" data-action="smooth"
-        title="Shades the model and the rebuilt mesh smooth; Show has a switch for each. Hard edges stay hard. It changes how they look, not the mesh."
-        @click="smooth = !smooth"
-      >Smooth Shading</button>
-      <ViewMenu />
-      <button class="btn small" title="Show the whole model (Home)" :disabled="!store.source" @click="viewport?.frame()">
-        Frame
-      </button>
+      <template v-if="store.undoCount > 0 || store.redoCount > 0 || brushing">
+        <button class="btn round" aria-label="Undo" data-action="undo" :disabled="store.undoCount === 0" title="Takes the last brush stroke back (Ctrl+Z, Cmd+Z)" @click="store.undo()"><Icon name="undo" /></button>
+        <button class="btn round" aria-label="Redo" data-action="redo" :disabled="store.redoCount === 0" title="Does the stroke again (Shift+Ctrl+Z, Shift+Cmd+Z)" @click="store.redo()"><Icon name="redo" /></button>
+      </template>
     </div>
 
-    <ViewTabs />
-
-    <div ref="stage" class="stage">
+    <div class="stage">
       <div ref="host" class="host" data-role="viewport" />
-      <PaneFrames v-if="!failure" />
+      <i v-if="busy" class="track"><i :style="{ width: `${store.progress.fraction * 100}%` }" /></i>
       <p v-if="failure" class="empty">{{ failure }}</p>
       <p v-else-if="!store.source && !busy" class="empty">
-        <b>Drop a model here</b>OBJ, STL, PLY, GLB, GLTF or FBX. Or choose one under Samples.
+        <b>Drop a model here</b>OBJ, STL, PLY, GLB, GLTF or FBX. Or try a sample.
       </p>
+      <p v-else-if="hint" class="hint">{{ hint }}</p>
       <div v-if="store.error" class="error" role="alert">
         <span>{{ store.error }}</span>
         <button class="btn small" @click="store.dismissError()">Close</button>
@@ -198,39 +171,29 @@ defineExpose({ viewport })
         <button class="btn small" @click="store.notice = null">Close</button>
       </div>
       <SymmetryQuestion v-if="store.asking && !failure" />
+      <FaceQuestion v-if="store.step === 'face' && store.status === 'done' && (store.placing !== null || (store.face === 'none' && store.loops.length === 0))" />
     </div>
-
-    <footer class="status" data-role="status">
-      <span class="name" :title="store.source?.name">{{ store.source?.name ?? '' }}</span>
-      <span class="text dim">{{ statusText }}</span>
-      <span class="track"><i :style="{ width: `${busy ? store.progress.fraction * 100 : 0}%` }" /></span>
-      <span class="pass num dim">Round {{ store.source ? store.progress.pass : '–' }}</span>
-      <span class="figure num">{{ figure }}</span>
-    </footer>
   </main>
 </template>
 
 <style scoped>
-.pane { display: grid; grid-template-rows: auto auto minmax(0, 1fr) 24px; min-width: 0; min-height: 0; }
-.options { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-height: 31px; padding: 3px 10px;
-  background: var(--panel); border-bottom: 1px solid var(--line); }
+.pane { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.tabbar { display: flex; flex: none; align-items: center; gap: 6px; height: 38px; padding: 0 10px 0 2px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.tools { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 5px 12px; min-height: 38px; padding: 4px 10px; background: var(--panel); border-bottom: 1px solid var(--line); }
 .gap { flex: 1; }
 .slide { display: inline-flex; align-items: center; gap: 6px; color: var(--text-dim); white-space: nowrap; }
 .slide input { width: 92px; }
-.stage { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
+.stage { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
 .host { position: absolute; inset: 0; }
 .host :deep(canvas) { display: block; touch-action: none; }
+.track { position: absolute; inset: 0 0 auto; height: 3px; background: var(--field); }
+.track i { display: block; height: 100%; background: var(--accent); }
 .empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center;
-  justify-content: center; gap: 5px; color: var(--text-dim); pointer-events: none; }
+  justify-content: center; gap: 5px; padding: 20px; color: var(--text-dim); text-align: center; pointer-events: none; }
 .empty b { font-size: 16px; font-weight: 600; color: var(--text); }
-.error { position: absolute; left: 50%; top: 52px; transform: translateX(-50%); display: flex; align-items: center;
+.hint { position: absolute; left: 50%; bottom: 16px; width: max-content; max-width: calc(100% - 32px); padding: 6px 12px; color: var(--text-dim); background: #23272fdd; border-radius: 14px; transform: translateX(-50%); pointer-events: none; }
+.error { position: absolute; left: 50%; top: 16px; z-index: 3; transform: translateX(-50%); display: flex; align-items: center;
   gap: 12px; width: max-content; max-width: calc(100% - 32px); padding: 8px 10px 8px 12px; background: #4a2522;
   border: 1px solid var(--bad); border-radius: 5px; user-select: text; -webkit-user-select: text; }
 .notice { background: var(--panel-raised); border-color: var(--warn); max-width: min(620px, calc(100% - 32px)); line-height: 1.45; }
-.status { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) 120px 70px 110px; align-items: center;
-  gap: 10px; padding: 0 10px; background: var(--panel); border-top: 1px solid var(--line); white-space: nowrap; }
-.status > span { overflow: hidden; text-overflow: ellipsis; }
-.track { height: 4px; background: var(--field); border-radius: 2px; }
-.track i { display: block; height: 100%; background: var(--accent); }
-.figure { text-align: right; }
 </style>

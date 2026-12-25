@@ -19,7 +19,7 @@ import { seed } from './remesh/seed'
 import { EDGE, Fluid, filmOf, linksOf, type Film } from './remesh/tension'
 import { prepareSource, type PreparedSource } from './source'
 import { bothSides, double, findMirrors, halve, onKeptSide, wholeInfo, wholeMesh } from './symmetry'
-import type { BrushTool, Loop, Mirror, MirrorGuess, RunEvent, Session, Snapshot, SourceInfo, SourceInput, Stats } from './types'
+import type { Brushed, BrushTool, Loop, Mirror, MirrorGuess, RunEvent, Session, Snapshot, SourceInfo, SourceInput, Stats } from './types'
 
 const PLANNING = 'Planning the Squares'
 const SIMULATING = 'Simulating Surface Tension'
@@ -66,6 +66,8 @@ export function createSession(): Session {
   let cache = newCache()
   // The film of the last run that came to rest. A run that was cancelled leaves none.
   let settled: Settled | null = null
+  // The film from before the loops of a face were laid, to go back to.
+  let aside: { settled: Settled; fluid: Snapshot; stats: Stats } | null = null
   // What the file has besides the shape, for baking, and what the last bake left to write files from.
   let painted: Painted | null = null
   let finished: Finished | null = null
@@ -79,7 +81,7 @@ export function createSession(): Session {
     async loadSource(input, onProgress) {
       result = null
       source = null
-      settled = null
+      settled = aside = null
       painted = finished = null
       cache = newCache()
       raw = original = whole = mirror = null
@@ -101,7 +103,7 @@ export function createSession(): Session {
         both = { input: shape, source: null }
         info = wholeInfo(next, plane)
       }
-      result = null; settled = null; finished = null
+      result = null; settled = aside = null; finished = null
       source = next; whole = both; mirror = plane && { ...plane }
       cache = newCache()
       if (painted && shape.skin) painted = { ...painted, ...shape.skin, positions: shape.positions, indices: shape.indices }
@@ -315,6 +317,26 @@ export function createSession(): Session {
       return { mesh, undo: s.undo.length, redo: s.redo.length, connected }
     },
 
+    replay(events) {
+      let out: Brushed | null = null
+      for (const event of events) out = this.brush(event)
+      return out
+    },
+
+    setAside() {
+      if (!settled || !result) throw new Error('There is no fluid at rest to keep.')
+      aside = { settled, fluid: result.fluid, stats: result.stats }
+    },
+
+    bringBack() {
+      if (!aside) throw new Error('No fluid was kept.')
+      settled = aside.settled
+      result = { fluid: aside.fluid, mesh: null, stats: aside.stats }
+      aside = null
+      finished = null
+      return { mesh: result.fluid, stats: result.stats, undo: settled.undo.length, redo: settled.redo.length }
+    },
+
     current() {
       return result
     },
@@ -347,7 +369,7 @@ export function createSession(): Session {
     dispose() {
       source = null
       result = null
-      settled = null
+      settled = aside = null
       painted = finished = null
       raw = original = whole = mirror = null
       loops = []

@@ -133,6 +133,26 @@ export function serveSession(session: Session, post: Post, farm?: Farm): (messag
           post({ type: 'brushed', id, mesh, undo: out.undo, redo: out.redo, connected: out.connected }, buffers as Transferable[])
         })
         break
+      case 'replay':
+        enqueue(id, () => {
+          const out = session.replay(message.events)
+          if (!out) throw new Error('There are no strokes to make again.')
+          const { mesh, buffers } = copyOf(out.mesh)
+          post({ type: 'brushed', id, mesh, undo: out.undo, redo: out.redo, connected: out.connected }, buffers as Transferable[])
+        })
+        break
+      case 'setAside':
+        enqueue(id, () => {
+          session.setAside()
+          post({ type: 'kept', id }, [])
+        })
+        break
+      case 'bringBack':
+        enqueue(id, () => {
+          const out = session.bringBack(), { mesh, buffers } = copyOf(out.mesh)
+          post({ type: 'broughtBack', id, mesh, stats: out.stats, undo: out.undo, redo: out.redo }, buffers as Transferable[])
+        })
+        break
       case 'paint':
         enqueue(id, () => {
           session.setPaint(message.materials, message.pictures)

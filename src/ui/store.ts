@@ -15,8 +15,8 @@ import { loadModelFiles } from './io/loadFile'
 import type { LoadedModel } from './io/loadFile'
 import { addPictures as placePictures, isPicture } from './io/paint'
 import type { PaintPlan } from './io/paint'
-import { GRID, dividersOf, docked, panesOf, readLayout, shared, without } from './viewport/layout'
-import type { Layout, ViewName, Zone } from './viewport/layout'
+import { at, infoOf } from './steps'
+import type { Step, ViewName } from './steps'
 import { showsPaint } from './viewport/painted'
 import type { Coat } from './viewport/painted'
 import { mergeParams, parseParams } from './params'
@@ -26,9 +26,7 @@ export type Status = 'empty' | 'loading' | 'running' | 'rebuilding' | 'baking' |
 export type Look = 'plain' | 'all' | MapKind
 
 export const RUN_DELAY = 250   // ms of quiet after a change of the settings before the engine runs again
-/** ms of quiet after a brush stroke before a mesh that was rebuilt is rebuilt again from the fluid as it is now. */
-export const REBUILD_DELAY = 350
-const PARAMS_KEY = 'fpcr.params', VIEW_KEY = 'fpcr.spheres.view', AUTO_KEY = 'fpcr.autoRun', BRUSH_KEY = 'fpcr.brush', BAKE_KEY = 'fpcr.bake', LAYOUT_KEY = 'fpcr.layout'
+const PARAMS_KEY = 'fpcr.params', VIEW_KEY = 'fpcr.spheres.view', AUTO_KEY = 'fpcr.autoRun', BRUSH_KEY = 'fpcr.brush', BAKE_KEY = 'fpcr.bake'
 
 function storedBake(): BakeSettings {
   const settings: BakeSettings = { ...DEFAULT_BAKE }
@@ -107,19 +105,24 @@ export const useAppStore = defineStore('app', () => {
     progress.fraction = fraction
   }
 
+  /** The step that is worked on. What the later ones make is not there yet. */
+  const step = ref<Step>('open')
+
   /** How many brush strokes can be taken back, and done again. */
   const undoCount = ref(0), redoCount = ref(0)
-  /** The fluid can be brushed: it is at rest, and no run is going. */
-  const canBrush = computed(() => settled.value && (status.value === 'done' || status.value === 'rebuilding'))
-  // Goes up whenever a brush changes the fluid: a mesh that was rebuilt from an earlier fluid is not shown as new.
-  let fluidVersion = 0
+  /** The fluid can be brushed: it is at rest, and nothing has been made from it. */
+  const canBrush = computed(() => settled.value && status.value === 'done' && (step.value === 'fluid' || step.value === 'face'))
   let stroking = false
-  let rebuildTimer: ReturnType<typeof setTimeout> | undefined
+  /** The strokes that the fluid has had, and those that were taken back, to make them again on another fluid. */
+  type Strokes = { done: BrushEvent[][]; undone: BrushEvent[][] }
+  let strokes: Strokes = { done: [], undone: [] }, making: BrushEvent[] | null = null
+  const strokeCount = ref(0)
 
   function forgetStrokes(): void {
-    clearTimeout(rebuildTimer)
     stroking = false
-    undoCount.value = redoCount.value = 0
+    strokes = { done: [], undone: [] }
+    making = null
+    undoCount.value = redoCount.value = strokeCount.value = 0
   }
 
   function forgetModel(): void {
@@ -127,6 +130,8 @@ export const useAppStore = defineStore('app', () => {
     stats.value = null
     mesh.value = null
     settled.value = false
+    ranWith.value = null
+    applied.value = null
     forgetStrokes()
   }
 
@@ -147,15 +152,24 @@ export const useAppStore = defineStore('app', () => {
   const face = ref<'unasked' | 'looking' | 'found' | 'none'>('unasked')
   const loops = shallowRef<FaceLoop[]>([])
   const loopParts = reactive<Record<FacePart, boolean>>({ eyes: true, mouth: true, nose: true, ears: true })
+  /** The part that a loop is laid around next, where the user presses on the model; null while none is. */
+  const placing = ref<FacePart | null>(null)
   /** The points of the loops can be dragged in the viewport. */
-  const adjusting = ref(false)
+  const adjusting = computed(() => step.value === 'face' && status.value === 'done' && loops.value.length > 0)
   const loopsUsed = computed(() => (['eyes', 'mouth', 'nose', 'ears'] as const).flatMap(part => (loopParts[part] ? loops.value.filter(l => l.part === part) : [])))
-  const sendLoops = (): void => {
-    const lines: Loop[] = loopsUsed.value.map(({ name, points }) => ({ name, closed: true, points: Float32Array.from(curve(points).flat()) }))
+  /** The loops that the fluid shown goes along; null while it is the one from before the first of them. */
+  const applied = shallowRef<FaceLoop[] | null>(null)
+  /** The user has moved or laid a loop: it would not be found again as it is. */
+  const loopsTouched = ref(false)
+  /** The loops are others than those that the fluid goes along. */
+  const loopsWaiting = computed(() => {
+    const now = loopsUsed.value, then = applied.value ?? []
+    return now.length !== then.length || now.some((loop, i) => loop !== then[i])
+  })
+  const sendLoops = (used: readonly FaceLoop[]): void => {
+    const lines: Loop[] = used.map(({ name, points }) => ({ name, closed: true, points: Float32Array.from(curve(points).flat()) }))
     client.setLoops(lines).catch(() => undefined)
   }
-  watch(loopsUsed, () => { if (!adjusting.value) scheduleRun() })
-  watch(adjusting, on => { if (!on) scheduleRun(0) })
 
   /** Moves a point of a loop. With symmetry its image goes along. */
   function moveLoopPoint(name: string, at: number, to: [number, number, number]): void {
@@ -169,13 +183,15 @@ export const useAppStore = defineStore('app', () => {
       else if (own) moved.get(name)!.set(i, image)
       else moved.set(loop.twin, new Map([[i, image]]))
     }
+    loopsTouched.value = true
     loops.value = loops.value.map(l => (moved.has(l.name) ? { ...l, points: l.points.map((p, i) => moved.get(l.name)!.get(i) ?? p) } : l))
   }
 
   function forgetFace(): void {
     face.value = 'unasked'
     loops.value = []
-    adjusting.value = false
+    placing.value = null
+    loopsTouched.value = false
   }
 
   /** Looks for a face on the model, and lays the loops around its eyes, nose and mouth. */
@@ -198,9 +214,9 @@ export const useAppStore = defineStore('app', () => {
     onProgress('', 0)
   }
 
-  /** Makes the model symmetrical at the chosen plane, or as it was. */
+  /** Makes the model symmetrical at the chosen plane, or as it was. It belongs to the first step. */
   async function setSymmetry(on: boolean): Promise<void> {
-    if (!source.value || status.value === 'loading') return
+    if (!source.value || status.value === 'loading' || step.value !== 'open') return
     clearTimeout(timer)
     asking.value = false
     const token = loadToken, next = on ? { ...plane.value } : null, before = mirror.value
@@ -214,6 +230,7 @@ export const useAppStore = defineStore('app', () => {
         const { info, shape } = await client.setSymmetry(next, (_, fraction) => { if (token === loadToken) onProgress('Making it symmetrical', fraction) })
         if (token !== loadToken) return
         forgetModel()
+        forgetFace()
         mirror.value = next
         const { name, positions, indices, skin } = shape
         if (wholeCoat && skin) putOn({ ...wholeCoat, skin })
@@ -226,13 +243,15 @@ export const useAppStore = defineStore('app', () => {
         return
       }
     }
-    if (opened) await lookForFace()
-    if (token === loadToken && status.value === 'done' && autoRun.value) runQuietly()
   }
 
   let timer: ReturnType<typeof setTimeout> | undefined
   let runToken = 0
   let latestRun: Promise<Stats> | null = null
+  /** The settings that the fluid was simulated with, as text. */
+  const ranWith = shallowRef<string | null>(null)
+  /** The settings are others than those of the fluid shown. */
+  const stale = computed(() => ranWith.value !== null && ranWith.value !== JSON.stringify(params.value))
 
   /** Simulates the fluid. Resolves with the final stats; rejects when the run fails or is cancelled. */
   function run(): Promise<Stats> {
@@ -252,10 +271,13 @@ export const useAppStore = defineStore('app', () => {
     mesh.value = null
     forgetStrokes()
     onProgress('Starting', 0)
-    adjusting.value = false
-    sendLoops()
+    // In the step of the face only the loops are new.
+    const facing = step.value === 'face', using = facing && ranWith.value ? JSON.parse(ranWith.value) as Params : { ...params.value }
+    ranWith.value = JSON.stringify(using)
+    if (!facing) applied.value = null
+    sendLoops(facing ? applied.value ?? [] : [])
     try {
-      const final = await client.run(params.value, {
+      const final = await client.run(using, {
         onProgress,
         onSnapshot(pass, last, spheres, passStats) {
           progress.pass = pass
@@ -295,24 +317,75 @@ export const useAppStore = defineStore('app', () => {
     client.cancel()
   }
 
+  function brushed(out: Brushed): void {
+    fluid.value = markRaw(out.mesh)
+    undoCount.value = out.undo
+    redoCount.value = out.redo
+    if (out.connected !== undefined && stats.value) stats.value = { ...stats.value, connected: out.connected }
+  }
+
+  let strokesBefore: Strokes = strokes
+  /** Simulates the fluid again, along the loops of the face. The strokes that it had are made again. */
+  async function applyLoops(): Promise<void> {
+    if (step.value !== 'face' || !settled.value || status.value !== 'done' || !loopsWaiting.value) return
+    if (loopsUsed.value.length === 0) return bringBack()
+    if (!applied.value) {
+      strokesBefore = { done: [...strokes.done], undone: [...strokes.undone] }
+      await client.setAside()
+    }
+    const before = strokes, token = loadToken
+    applied.value = loopsUsed.value
+    let whole = false
+    try { whole = (await run()).stopped === 'settled' } catch (reason) {
+      if (token !== loadToken) return
+      const why = (status.value as Status) === 'error' ? messageOf(reason) : null
+      await bringBack()
+      if (why) error.value = why
+      return
+    }
+    if (token !== loadToken) return
+    if (!whole) return bringBack()
+    if (before.done.length === 0) return
+    status.value = 'loading'
+    onProgress('Making your strokes again', 0.9)
+    try { brushed(await client.replay(before.done.flat())) } finally { if (token === loadToken) status.value = 'done' }
+    strokes = { done: before.done, undone: [] }
+    strokeCount.value = before.done.length
+  }
+
+  /** The fluid from before the first loops, with the strokes that it had. */
+  async function bringBack(): Promise<void> {
+    if (!applied.value) return
+    const token = loadToken
+    status.value = 'loading'
+    error.value = null
+    try {
+      const out = await client.bringBack()
+      if (token !== loadToken) return
+      runToken++
+      stats.value = out.stats
+      brushed(out)
+      settled.value = true
+      applied.value = null
+      strokes = strokesBefore
+      strokeCount.value = strokes.done.length
+    } finally {
+      if (token === loadToken) { status.value = 'done'; onProgress('', 0) }
+    }
+  }
+
   /** Rebuilds the model from the fluid at rest: a mesh of quads only. */
   async function rebuild(): Promise<Stats> {
     if (!settled.value || status.value !== 'done') throw new Error('Simulate the fluid first: there is nothing at rest to rebuild from.')
-    const token = runToken, version = fluidVersion
-    clearTimeout(rebuildTimer)
+    const token = runToken
     status.value = 'rebuilding'
     error.value = null
-    onProgress('Rebuilding the Model', 0.5)
+    onProgress('Building the Mesh', 0.5)
     try {
       const built = await client.rebuild()
-      if (token !== runToken || status.value !== 'rebuilding') throw new Error('The fluid changed while the model was rebuilt.')
+      if (token !== runToken || status.value !== 'rebuilding') throw new Error('The fluid changed while the mesh was built.')
       status.value = 'done'
       onProgress('', 1)
-      if (version !== fluidVersion) {
-        // A brush went over the fluid meanwhile: this mesh is of the fluid before it. Once more, after the stroke.
-        if (!stroking) rebuildSoon()
-        return built.stats
-      }
       mesh.value = markRaw(built.mesh)
       stats.value = built.stats
       return built.stats
@@ -326,10 +399,6 @@ export const useAppStore = defineStore('app', () => {
   }
   function rebuildQuietly(): void {
     rebuild().catch(() => undefined)
-  }
-  function rebuildSoon(): void {
-    clearTimeout(rebuildTimer)
-    rebuildTimer = setTimeout(rebuildQuietly, REBUILD_DELAY)
   }
 
   /** Bakes what the original has onto the rebuilt mesh. */
@@ -374,38 +443,29 @@ export const useAppStore = defineStore('app', () => {
     if (left.length > 0) error.value = `No material had a place for ${left.map(name => `"${name}"`).join(', ')}.`
   }
 
-  function brushed(out: Brushed): void {
-    fluid.value = markRaw(out.mesh)
-    undoCount.value = out.undo
-    redoCount.value = out.redo
-    if (out.connected !== undefined && stats.value) stats.value = { ...stats.value, connected: out.connected }
-  }
-  /** The fluid is another now. A mesh that was rebuilt before follows it by itself, after a moment of quiet. */
-  function fluidChanged(): void {
-    fluidVersion++
-    if (mesh.value) rebuildSoon()
-  }
-
   /** One event of a brush stroke on the fluid at rest. Rejects when there is no fluid to brush. */
   async function brush(event: BrushEvent): Promise<void> {
     if (!canBrush.value) throw new Error('There is no fluid at rest to brush.')
     const token = runToken
     if (event.phase === 'begin') {
       stroking = true
-      fluidVersion++
-      clearTimeout(rebuildTimer)
+      making = []
     }
+    making?.push({ ...event, point: [...event.point], normal: [...event.normal], delta: [...event.delta] })
     try {
       const out = await client.brush(event)
       if (token !== runToken) throw new Error('The fluid was simulated anew.')
       brushed(out)
     } catch (reason) {
       stroking = false
+      making = null
       throw reason
     }
     if (event.phase === 'end') {
       stroking = false
-      fluidChanged()
+      if (making) strokes = { done: [...strokes.done, making], undone: [] }
+      making = null
+      strokeCount.value = strokes.done.length
     }
   }
 
@@ -416,7 +476,9 @@ export const useAppStore = defineStore('app', () => {
     const out = await client.history(step)
     if (token !== runToken) return
     brushed(out)
-    fluidChanged()
+    const { done, undone } = strokes, from = step < 0 ? done : undone, to = step < 0 ? undone : done, stroke = from.pop()
+    if (stroke) to.push(stroke)
+    strokeCount.value = done.length
   }
   const undo = (): void => { stepStrokes(-1).catch(() => undefined) }
   const redo = (): void => { stepStrokes(1).catch(() => undefined) }
@@ -424,7 +486,8 @@ export const useAppStore = defineStore('app', () => {
   /** The run that follows a change of the settings by itself, after `delay` ms without another one. */
   function scheduleRun(delay: number = RUN_DELAY): void {
     clearTimeout(timer)
-    if (!autoRun.value || !source.value || status.value === 'loading' || asking.value || adjusting.value) return
+    // Strokes are not thrown away by a slider: there the button is waited for, which warns.
+    if (!autoRun.value || !source.value || status.value === 'loading' || step.value !== 'fluid' || strokeCount.value > 0) return
     timer = setTimeout(runQuietly, delay)
   }
 
@@ -437,7 +500,6 @@ export const useAppStore = defineStore('app', () => {
   watch(params, value => writeStorage(PARAMS_KEY, JSON.stringify(value)), { deep: true })
 
   let loadToken = 0
-  let opened = false        // the model is a file of the user, and none of the samples
 
   /** Shows the model `read` returns. When reading fails, the model before it stays, and `error` says why. */
   async function load(read: () => LoadedModel | Promise<LoadedModel>, ask = false): Promise<SourceInfo> {
@@ -478,15 +540,14 @@ export const useAppStore = defineStore('app', () => {
       if (plan) noteMissing(name, plan)
       forgetFace()
       mirror.value = null
-      opened = ask
+      step.value = 'open'
       sourceMesh.value = markRaw(visible)
       source.value = markRaw(info)
       if (info.symmetry?.length) plane.value = { axis: info.symmetry[0].axis, at: info.symmetry[0].at, side: 1 }
       status.value = 'done'
       onProgress('', 0)
       // Before anything is made of a model that was opened: should it be symmetrical?
-      if (ask) asking.value = true
-      else if (autoRun.value) runQuietly()
+      asking.value = ask
       return info
     } catch (reason) {
       if (token === loadToken) {
@@ -497,6 +558,7 @@ export const useAppStore = defineStore('app', () => {
           sourceMesh.value = null
           forgetModel()
           forgetFace()
+          step.value = 'open'
           mirror.value = null
           paint.value = null
           putOn(null)
@@ -524,6 +586,83 @@ export const useAppStore = defineStore('app', () => {
 
   const exportObj = (): Promise<string> => client.exportObj()
 
+  // ---- The steps ------------------------------------------------------------------------------------------------
+
+  /** What the user is asked before something of theirs is taken away; null when nothing is asked. */
+  const warning = shallowRef<{ title: string; losses: string[]; yes: string; go: () => void } | null>(null)
+  function warn(title: string, losses: string[], yes: string, go: () => void): void {
+    if (losses.length === 0) go()
+    else warning.value = { title, losses, yes, go }
+  }
+  /** The answer to the warning. */
+  function answer(yes: boolean): void {
+    const asked = warning.value
+    warning.value = null
+    if (yes) asked?.go()
+  }
+
+  const strokesSaid = (): string => `your ${strokeCount.value === 1 ? 'brush stroke' : `${strokeCount.value} brush strokes`}`
+  /** What is taken away when a step is gone back to: what the steps after it made. */
+  function lossesOf(to: Step): string[] {
+    const out: string[] = [], n = at(to)
+    if (n < at('fluid') && fluid.value) out.push('the bubbles')
+    if (n < at('fluid') && strokeCount.value > 0) out.push(strokesSaid())
+    if (n < at('face') && (applied.value || loopsTouched.value)) out.push('the face loops')
+    if (n < at('mesh') && mesh.value) out.push('the new mesh')
+    if (n < at('bake') && baked.value) out.push('the baked maps')
+    return out
+  }
+
+  const free = computed(() => status.value === 'done' || status.value === 'error' || status.value === 'empty')
+  /** Whether a step can be gone to now: every one before this one, and the next one once this one is done. */
+  function canGo(to: Step): boolean {
+    const n = at(to) - at(step.value)
+    if (n <= 0) return free.value
+    if (n > 1 || status.value !== 'done' || asking.value) return false
+    return to === 'fluid' ? source.value !== null : to === 'bake' ? mesh.value !== null : settled.value
+  }
+
+  /** Goes to a step, and does what it begins with. Going back takes away what the later steps made, without asking. */
+  async function enter(to: Step): Promise<void> {
+    if (to === step.value) return
+    clearTimeout(timer)
+    placing.value = null
+    if (at(to) < at(step.value)) {
+      error.value = null
+      if (status.value === 'error') status.value = 'done'
+      if (at(to) < at('bake')) baked.value = null
+      if (at(to) < at('mesh')) mesh.value = null
+      if (to === 'open') { forgetModel(); forgetFace() }
+      if (to === 'fluid') { await bringBack(); forgetFace() }
+      step.value = to
+      return
+    }
+    step.value = to
+    if (to === 'fluid' && autoRun.value && !fluid.value) await run()
+    if (to === 'face' && face.value === 'unasked') await lookForFace()
+    if (to === 'mesh') await rebuild()
+  }
+  /** What a press on a step does: it warns before something is taken away. */
+  function goTo(to: Step): void {
+    if (to === step.value || !canGo(to)) return
+    const go = (): void => { enter(to).catch(() => undefined) }
+    if (at(to) > at(step.value)) go()
+    else warn(`Go back to ${infoOf(to).label}?`, lossesOf(to), 'Go Back', go)
+  }
+  /** What the button of the fluid does. */
+  function simulate(): void {
+    warn('Simulate again?', strokeCount.value > 0 ? [strokesSaid()] : [], 'Simulate', runQuietly)
+  }
+  /** Opens files that the user chose or dropped: another model takes the place of all that was made. */
+  function openFiles(files: readonly File[]): void {
+    const go = (): void => { loadFiles(files).catch(() => undefined) }
+    if (source.value && files.every(isPicture)) go()
+    else warn('Open another model?', lossesOf('open'), 'Open It', go)
+  }
+  function openSample(name: string): void {
+    warn('Open another model?', lossesOf('open'), 'Open It', () => { loadSample(name).catch(() => undefined) })
+  }
+
   function dismissError(): void {
     error.value = null
     if (status.value === 'error') status.value = source.value ? 'done' : 'empty'
@@ -532,7 +671,9 @@ export const useAppStore = defineStore('app', () => {
   return {
     source, sourceMesh, status, error, progress, fluid, stats, settled, mesh, params, autoRun,
     canBrush, undoCount, redoCount, baked, look, bakeSettings, paint, hasTexturePlaces, coat, notice,
-    asking, mirror, plane, choosePlane, setSymmetry, face, loops, loopParts, loopsUsed, adjusting, moveLoopPoint, lookForFace,
+    asking, mirror, plane, choosePlane, setSymmetry, face, loops, loopParts, loopsUsed, adjusting, placing, moveLoopPoint, lookForFace,
+    applied, loopsWaiting, applyLoops, stale, strokeCount,
+    step, free, warning, answer, canGo, enter, goTo, simulate, openFiles, openSample,
     setParams, resetParams, run, runQuietly, cancel, rebuild, rebuildQuietly, loadFiles, loadSample, exportObj,
     bake, bakeQuietly, bakeFiles, addPictures, brush, undo, redo, dismissError,
   }
@@ -581,27 +722,9 @@ export const useViewStore = defineStore('view', () => {
   } catch { /* damaged storage: the defaults */ }
   watch(settings, value => writeStorage(VIEW_KEY, JSON.stringify(value)))
 
-  // ---- Which views are shown, and where
-  const layout = shallowRef<Layout>({ view: 'base' })
-  try { layout.value = readLayout(JSON.parse(readStorage(LAYOUT_KEY) ?? 'null')) ?? layout.value } catch { /* damaged storage: one view */ }
-  watch(layout, value => writeStorage(LAYOUT_KEY, JSON.stringify(value)))
-  const panes = computed(() => panesOf(layout.value)), dividers = computed(() => dividersOf(layout.value))
-  let last: ViewName = 'base'            // the one that was shown alone before all four were
-  const shows = (view: ViewName): boolean => panes.value.some(p => p.view === view)
-  const open = (view: ViewName): void => { layout.value = { view } }
-  /** Shows a view that something has just been made for: where one view is shown at a time it takes its place. */
-  const follow = (view: ViewName): void => { if (panes.value.length === 1) open(view) }
-  /** Makes sure that a view is seen, as one that is worked on has to be. */
-  const need = (view: ViewName): void => { if (!shows(view)) layout.value = docked(layout.value, view, panes.value[0].view, 'middle') }
-  function toggleAll(): void {
-    if (panes.value.length === 4) { open(last); return }
-    last = panes.value[0].view
-    layout.value = GRID
-  }
-  const dock = (view: ViewName, target: ViewName, zone: Zone): void => { layout.value = docked(layout.value, view, target, zone) }
-  const close = (view: ViewName): void => { layout.value = without(layout.value, view) ?? layout.value }
-  const setShare = (path: string, share: number): void => { layout.value = shared(layout.value, path, share) }
-  return { settings, panes, dividers, shows, open, follow, need, toggleAll, dock, close, setShare }
+  /** The view that is shown. */
+  const shown = ref<ViewName>('base')
+  return { settings, shown }
 })
 
 /** What the pointer does in the viewport: moves the camera, or is one of the brushes. */
