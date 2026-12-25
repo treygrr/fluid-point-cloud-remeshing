@@ -30,11 +30,18 @@ export const PLAN = {
   CROWDED: 2,            // vertices along hard lines per square, at most: two are half of all the sides
   FIRM: 100,             // how firmly a triangle at a hard line is turned along it
   SIZES: [1, 1.02, 0.98, 1.04, 0.96, 1.07, 0.93, 1.1, 0.9],   // squares to a side of the asked size: what is tried
+  /** The same with loops, where fewer of them close: all are looked at, and the best that closes is taken. */
+  LOOPED: [1, 1.02, 0.98, 1.04, 0.96, 1.06, 0.94, 1.08, 0.92, 1.1, 0.9, 1.12, 1.15, 1.18, 1.21, 1.25],
+  NEAR: 0.2,             // so near to the asked number of squares, as a share of it, no other way is looked at,
+  MISSED: 200,           // what a share of the model that no square is near to counts, beside how far off the squares are
+  SPIKE: 0.1,            // and what a spike does
+  SURE: 2,               // or after so many ways, if there are spikes
   /** Ways to lay the directions, tried one after another while the lattice does not close: how many sides apart opposite
    *  turns are taken away, and how far around a loop and how firmly the squares are turned along it. */
   WAYS: [{ pair: 8, band: 3.5, firm: 2 }, { pair: 12, band: 2.5, firm: 1 }, { pair: 6, band: 5, firm: 4 }, { pair: 16, band: 1.5, firm: 0.5 }],
+  BROKEN: 4,             // with more flaws than this the mesh is worse than one without the loops
   FIRST: 4,              // so many of the sizes are tried in every way, and the others in the best of them
-  TO_CUT: 2,             // sides: how far from a border of the model the squares that end on it may end
+  TO_CUT: 12,            // sides: how far from a border of the model the squares that end on it may end
   CORNER: 0.6,           // of a side: a knot on a hard line this near to a corner of the model is on it
 } as const
 
@@ -43,8 +50,8 @@ export interface Plan extends Places {
   held: Float64Array
   /** Vertices that the directions turn around, triangles that the lattice turns over, and squares that do not close. */
   counts: { turned: number; over: number; flaws: number }
-  /** How many of the loops the squares go along. */
-  loops: number
+  /** The names of the loops that the squares go along. */
+  loops: string[]
 }
 
 /** Yields the name of its stage before every step that takes long. `fewer`: a loop has been left out already. */
@@ -260,13 +267,15 @@ export function* buildPlan(ctx: RunContext, stage: string, log: ((text: string) 
   // The density is a target. The lattice is laid with squares of the size that it asks for, and if they do not close
   // everywhere, a little larger and smaller ones are tried: around a thin part there may be room for three squares and
   // not for two and a half. Then the same with the directions laid in other ways. The first that closes is taken,
-  // or the one with the fewest flaws; on a face, where it is seen most, it has to be without spikes too.
-  let places: Places | null = null, over = 0, fewest = Infinity, spikes = Infinity, turned = 0
+  // or the one with the fewest flaws. With loops not the first: on a face, where it is seen most, it is the one whose
+  // squares lie best on the surface and leave nothing of it out, with few spikes and about as many squares as asked for.
+  let places: Places | null = null, over = 0, fewest = Infinity, spikes = Infinity, turned = 0, cost = Infinity
+  const looping = tracks.length > 0, asIs = (next: Places): number => Math.abs(Math.log(next.count / targetCount))
   const lays: ({ lay: NonNullable<ReturnType<typeof planGrid>>; left: number } | null)[] = []
   let best = 0
   search: for (const round of [0, 1]) for (const w of round === 0 ? PLAN.WAYS.keys() : new Set([best, 0])) {
-    if (round === 1 && fewest === 0) break
-    const sizesTried = round === 0 ? PLAN.SIZES.slice(0, PLAN.FIRST) : PLAN.SIZES.slice(PLAN.FIRST)
+    if (round === 1 && (looping || fewest === 0)) break
+    const sizesTried = looping ? PLAN.LOOPED : round === 0 ? PLAN.SIZES.slice(0, PLAN.FIRST) : PLAN.SIZES.slice(PLAN.FIRST)
     if (lays[w] === undefined) {
       yield stage
       const way = PLAN.WAYS[w], turnedTo = guide.slice(), held = firm.slice()
@@ -289,9 +298,16 @@ export function* buildPlan(ctx: RunContext, stage: string, log: ((text: string) 
       yield stage
       const grid = found.lay(times), next = tidy(placesOf(m, grid, hard)), flaws = flawsOf(next.count, next.link, next.knot, next.knots), pinched = pinchedOf(next)
       log?.(`way ${w} size 1/${times}: ${next.count} places, ${flaws} flaws, ${pinched} pinched, ${clock()}`)
-      if (flaws < fewest || (flaws === fewest && pinched < spikes)) { places = next; over = grid.over; fewest = flaws; spikes = pinched; turned = found.left; best = w }
-      if (flaws === 0 && (pinched === 0 || tracks.length === 0)) break search
+      // How far off it is, for the size of its squares, and what of the model it leaves out: the rim of an ear.
+      const costs = looping && flaws === 0
+        ? offSurface(next, field, side) * Math.sqrt(next.count / targetCount) * (1 + PLAN.MISSED * missedShare(next, source, side)) * (1 + 2 * asIs(next)) * (1 + PLAN.SPIKE * pinched)
+        : Infinity
+      if (flaws < fewest || (flaws === fewest && (flaws === 0 && looping ? costs < cost : pinched < spikes))) {
+        places = next; over = grid.over; fewest = flaws; spikes = pinched; turned = found.left; best = w; cost = costs
+      }
+      if (flaws === 0 && !looping) break search
     }
+    if (looping && places && fewest === 0 && (spikes === 0 || w + 1 >= PLAN.SURE) && asIs(places) < PLAN.NEAR) break search
   }
   if (!places) {
     places = yield* netPlaces(ctx, stage, log)
@@ -299,8 +315,9 @@ export function* buildPlan(ctx: RunContext, stage: string, log: ((text: string) 
     log?.(`no lattice: ${places.count} places from the surface, ${fewest} flaws, ${clock()}`)
   }
 
-  // Loops that cannot all be kept: once more without the one that matters least, if that closes better.
-  if (fewest > 0 && tracks.length > 1 && !fewer) {
+  // Loops that cannot all be kept: once more without the one that matters least, if that closes better. And without the
+  // next one too while it is far from closing.
+  if (fewest > 0 && looping && (!fewer || fewest > PLAN.BROKEN)) {
     // Of a pair both go.
     const kindOf = (name: string): string => name.split(' ').pop()!, last = kindOf(tracks[tracks.length - 1].name)
     log?.(`without the loop ${last}`)
@@ -369,5 +386,40 @@ export function* buildPlan(ctx: RunContext, stage: string, log: ((text: string) 
       if (which >= 0) for (let q = 0; q < 3; q++) holdAt[which * 3 + q] = P[v * 3 + q]
     }
   }
-  return { ...places, held: holdAt, counts: { turned, over, flaws: fewest }, loops: tracks.length }
+  return { ...places, held: holdAt, counts: { turned, over, flaws: fewest }, loops: [...new Set(tracks.map(track => track.name))] }
+}
+
+/** How far the middles of the squares are from the surface, in sides: the root of the mean of the squares. */
+function offSurface({ count, knot, knotAt }: Places, field: RunContext['field'], side: number): number {
+  const hit = new SurfaceHit()
+  let sum = 0
+  for (let i = 0; i < count; i++) {
+    const [x, y, z] = [0, 1, 2].map(q => (knotAt[knot[i * 4] * 3 + q] + knotAt[knot[i * 4 + 1] * 3 + q] + knotAt[knot[i * 4 + 2] * 3 + q] + knotAt[knot[i * 4 + 3] * 3 + q]) / 4)
+    field.closest(x, y, z, hit)
+    sum += (hit.x - x) ** 2 + (hit.y - y) ** 2 + (hit.z - z) ** 2
+  }
+  return Math.sqrt(sum / Math.max(1, count)) / side
+}
+
+/** The share of the model that no square is near to: what the mesh would cut off. */
+function missedShare({ count, knot, knotAt }: Places, source: RunContext['source'], side: number): number {
+  // Points on every square, a sixth of a side apart, in cells of one side.
+  const N = 6, W = (N + 1) ** 2, points = new Float32Array(count * W * 3), cells = new Map<number, number[]>()
+  const cell = (x: number, y: number, z: number): number => (x + 4096) * 67108864 + (y + 4096) * 8192 + z + 4096
+  for (let i = 0, o = 0; i < count; i++) for (let a = 0; a <= N; a++) for (let b = 0; b <= N; b++, o += 3) {
+    const u = a / N, v = b / N, w = [(1 - u) * (1 - v), u * (1 - v), u * v, (1 - u) * v]
+    for (let k = 0; k < 4; k++) for (let q = 0; q < 3; q++) points[o + q] += w[k] * knotAt[knot[i * 4 + k] * 3 + q]
+    const key = cell(Math.floor(points[o] / side), Math.floor(points[o + 1] / side), Math.floor(points[o + 2] / side)), own = cells.get(key)
+    if (own) own.push(o); else cells.set(key, [o])
+  }
+  const { positions: p, count: all } = source.samples(10000), least = (0.4 * side) ** 2
+  let missed = 0
+  sample: for (let i = 0; i < all; i++) {
+    const x = p[i * 3], y = p[i * 3 + 1], z = p[i * 3 + 2], cx = Math.floor(x / side), cy = Math.floor(y / side), cz = Math.floor(z / side)
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let c = -1; c <= 1; c++) {
+      for (const o of cells.get(cell(cx + a, cy + b, cz + c)) ?? []) if ((points[o] - x) ** 2 + (points[o + 1] - y) ** 2 + (points[o + 2] - z) ** 2 < least) continue sample
+    }
+    missed++
+  }
+  return missed / Math.max(1, all)
 }

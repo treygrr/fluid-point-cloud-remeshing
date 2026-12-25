@@ -77,7 +77,8 @@ export interface Stats {
   travelMean: number         // start to rest, mean over the spheres, in sides of a square
   added: number              // spheres that were made for a place in the film with no loose sphere near it
   dropped: number            // spheres that no place in the film was left for
-  loops: number              // of the loops that were given, those that the squares go along
+  loops: number              // of the loops that were given, those that the squares go along,
+  loopNames: string[]        // and which these are
   relaxed: number            // passes of Relax over the whole film after the simulation was complete
   connected: number          // share of the spheres with a sphere or a hard line on all four sides, 0 to 1
   msFields: number; msFluid: number
@@ -87,6 +88,8 @@ export interface Stats {
   vertices: number
   quads: number
   regular: number            // share of the inner vertices with four edges, 0 to 1
+  open: number               // edges with one quad: the end of the mesh, or a hole in it
+  crowded: number            // edges with more than two quads: there it is no surface
   sineMean: number           // mean over the quads of the least sine of their corners
   weak: number               // share of the quads whose least sine is under 0.5
   folded: number             // quads that face against the model

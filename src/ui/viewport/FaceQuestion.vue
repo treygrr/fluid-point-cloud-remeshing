@@ -44,7 +44,7 @@ onBeforeUnmount(() => {
       <p>Do you want to add face loops? They let the quads run around the eyes, nose, mouth and ears.</p>
       <span class="answers">
         <button class="btn primary" data-action="face-add" @click="store.laying = true">Add Loops</button>
-        <button class="btn" data-action="face-skip" @click="store.goTo('mesh')">Skip</button>
+        <button class="btn" data-action="face-skip" @click="store.withoutLoops()">Skip</button>
       </span>
     </template>
   </div>

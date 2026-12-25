@@ -365,13 +365,13 @@ export class Viewport {
     const { view, shown: name } = this, base = name === 'base', fluid = name === 'fluid', loaded = this.source !== null
     const mesh = this.hasQuads && (name === 'mesh' || name === 'baked'), baked = mesh && name === 'baked' && this.baked.shows
     const behind = mesh && name === 'mesh' && view.meshBase
-    this.model.visible = loaded && ((base && (view.source || this.adjusting)) || (fluid && (view.fluidBase || !this.fluid)) || behind)
+    this.model.visible = loaded && ((base && view.source) || (fluid && (view.fluidBase || !this.fluid)) || behind)
     if (this.model.visible) this.shadeModel()
     this.modelEdges.visible = loaded && base && view.sourceEdges
     if (this.modelEdges.visible) this.makeModelEdges()
     this.modelEdges.material.color.set(view.source ? MODEL_EDGE.on : MODEL_EDGE.bare)
     this.middle.visible = base && this.asked
-    this.loops.object.visible = this.loops.some && loaded && (base || fluid) && (view.loops || this.adjusting)
+    this.loops.object.visible = this.loops.some && loaded && (base || fluid) && view.loops
     this.loops.setHandles(this.adjusting)
     const faces = mesh && (name === 'baked' ? !baked : view.quads), edges = mesh && (name === 'baked' ? view.bakedEdges : view.edges)
     this.quads.object.visible = faces || edges

@@ -12,6 +12,7 @@ import { readCross } from './cross'
 import { join } from './join'
 import { flawsOf } from './places'
 import type { Film, Fluid } from './tension'
+import { unfold } from './unfold'
 
 export interface Rebuilt {
   mesh: Snapshot
@@ -19,6 +20,23 @@ export interface Rebuilt {
   corner: Int32Array
   /** The squares are the mesh as they are. */
   direct: boolean
+}
+
+/** Without the vertices that no quad uses: the join can leave some. */
+export function used(mesh: Snapshot): Snapshot {
+  const rows = mesh.points.length / 3, to = new Int32Array(rows).fill(-1), from: number[] = []
+  for (const v of mesh.quads) to[v] = 0
+  for (let v = 0; v < rows; v++) if (to[v] === 0) { to[v] = from.length; from.push(v) }
+  if (from.length === rows) return mesh
+  const keep = <A extends Float32Array | Uint8Array>(old: A, wide: number): A => {
+    const out = new (old.constructor as new (n: number) => A)(from.length * wide)
+    from.forEach((v, i) => { for (let q = 0; q < wide; q++) out[i * wide + q] = old[v * wide + q] })
+    return out
+  }
+  return {
+    points: keep(mesh.points, 3), normals: keep(mesh.normals, 3), sizes: keep(mesh.sizes, 1), axes: keep(mesh.axes, 3), kinds: keep(mesh.kinds, 1),
+    quads: mesh.quads.map(v => to[v]),
+  }
 }
 
 /** The quads: yields the name of each stage before it starts. */
@@ -34,6 +52,7 @@ export function* rebuild(ctx: RunContext, cloud: Cloud, fluid: Fluid, film: Film
     for (let a = cloud.count * 4 - 1; a >= 0; a--) for (let q = 0; q < 3; q++) axes[corner[a] * 3 + q] = cloud.axes[(a >> 2) * 3 + q]
     for (let k = 0; k < knots; k++) kinds[k] = held[k] ? KIND.LINE : KIND.FREE
     const mesh: Snapshot = { points: points.slice(), normals: normals.slice(), sizes, axes, kinds, quads: Uint32Array.from(corner.subarray(0, cloud.count * 4)) }
+    unfold(ctx, mesh, k => held[k] === 1)
     return { mesh, corner, direct: true }
   }
   const vertices = new Cloud()
@@ -55,5 +74,6 @@ export function* rebuild(ctx: RunContext, cloud: Cloud, fluid: Fluid, film: Film
     if (new Set([a, b, c, d]).size === 4) squares.push(a, b, c, d, b, c, d, a)
   }
   const joined = yield* join(ctx, vertices, Uint32Array.from(squares))
+  unfold(ctx, joined.mesh, k => k < knots && held[k] === 1)
   return { mesh: joined.mesh, corner, direct: false }
 }

@@ -23,7 +23,7 @@ const actions = computed<Action[]>(() => {
     case 'fluid': return !store.settled ? [simulate('Simulate')]
       : [{ label: 'Next: Face Topology', act: 'next', go: () => store.goTo('face'), lit: !store.stale }, { ...simulate('Simulate Again'), lit: store.stale }]
     case 'face': return store.loopsWaiting
-      ? [apply, { label: 'Skip', act: 'next', go: () => store.goTo('mesh'), help: 'Goes on with the bubbles as they are.' }]
+      ? [apply, { label: 'Skip', act: 'next', go: () => (store.loops.length === 0 ? store.withoutLoops() : store.goTo('mesh')), help: 'Goes on with the bubbles as they are.' }]
       : [{ label: 'Next: Mesh', act: 'next', go: () => store.goTo('mesh'), off: !store.canGo('mesh') }]
     case 'mesh': return store.mesh
       ? [{ label: 'Next: Bake', act: 'next', go: () => store.goTo('bake') }, { label: 'Export OBJ', act: 'export', go: () => { void saveObj(store) } }]

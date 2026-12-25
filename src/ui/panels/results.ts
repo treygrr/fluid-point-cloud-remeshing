@@ -39,6 +39,9 @@ export function viewSections(view: ViewName, source: SourceInfo | null, stats: S
         'The mean over the quads of the sine of their sharpest corner: 1 is all right angles.'),
       mesh('Weak', s => percent(s.weak), 'Quads with a corner sharper than 30 degrees or flatter than 150.'),
       mesh('Folded', s => count(s.folded), 'Quads that face against the model.', s => s.folded > 0),
+      // A model that is open itself has open edges for that reason.
+      mesh('Open edges', s => count(s.open), 'Edges with only one quad: the end of the mesh, or a hole in it.', s => s.open > 0 && source?.closed === true),
+      ...(rebuilt && stats && stats.crowded > 0 ? [mesh('Crowded edges', s => count(s.crowded), 'Edges that more than two quads share. There the mesh is no surface.', () => true)] : []),
       mesh('Off the surface', s => `${short(s.distMax)} % of size`,
         `The vertex furthest from the surface of the model. ${OF_SIZE}`),
       mesh('Built in', s => milliseconds(s.msRebuild)),

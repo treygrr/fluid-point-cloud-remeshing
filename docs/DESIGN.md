@@ -65,7 +65,12 @@ place costs irregular vertices. So all squares are laid before the first sphere 
    found by following the lattice over the surface, not by what is near. Squares that meet in a corner share a **knot**.
 
 If the squares do not close everywhere, lattices a little finer and coarser are tried (`PLAN.SIZES`, up to a tenth), and
-the first that closes is taken, or the one with the fewest flaws.
+the first that closes is taken, or the one with the fewest flaws. Squares that end on a border of the model, or on the cut of a
+half, may end up to `PLAN.TO_CUT` sides from it and are drawn to it: with less, holes were left along the middle.
+
+After the rebuild, quads that are folded over are smoothed out with the vertices around them (`unfold.ts`). The New Mesh
+figures count what is left, on both halves, and the edges with one quad (`open`) or more than two (`crowded`); the Overview
+warns where a closed model gets an open mesh.
 
 Steps 2 to 4 are after AutoRemesher (MIT, see `THIRD_PARTY.md`).
 
@@ -180,10 +185,14 @@ mouth lies over the middle.
 
 **In the plan** (`src/engine/remesh/loops.ts`, `plan.ts`). A loop is a row of squares on either side of a line: directions
 follow it and it is a whole number of sides long. Hard edges beside a loop make way for it. A few ways and sizes are
-tried, and the plan with the fewest flaws is kept. If flaws are left, the plan is made once more without the kind of
-loop that matters least (the info of the Fluid view says how many are left, and the Overview when some are missing).
+tried (`PLAN.LOOPED`). Of those that close, the one is kept that costs least: how far its squares are from the model, how much
+of the model no square is near to (`missedShare`: else the rim of an ear can be cut off), its spikes, and how far it is from
+the asked number of squares. So with loops the number can be a quarter off. If none closes, the plan is made once more without
+the kind of loop that matters least, and again while more than `PLAN.BROKEN` flaws are left. The Overview names the loops that
+were left out.
 
-Limits: tried on one stylised head only. On that head, without symmetry, at 2% the loops of the nose and the ears are left out.
+Limits: tried on one stylised head only. At low densities there is no room for all: at 0.5% only the eyes and the mouth are kept.
+Without symmetry fewer plans close, and looking for one takes longer (some 20 s at 2%).
 
 ## 8. The views (`src/ui/viewport/`)
 

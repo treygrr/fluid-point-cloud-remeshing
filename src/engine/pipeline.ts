@@ -12,9 +12,9 @@ import { B, drag, follow, grab, keep, relax, restore, save, type Grab, type Save
 import { newCache, prepareContext } from './remesh/context'
 import { Cloud, toSnapshot, type RunContext } from './remesh/contract'
 import { Ease } from './remesh/ease'
-import { measureQuads, regularShare } from './remesh/measure'
+import { measureBoth, measureQuads } from './remesh/measure'
 import { buildPlan } from './remesh/plan'
-import { rebuild } from './remesh/rebuild'
+import { rebuild, used } from './remesh/rebuild'
 import { seed } from './remesh/seed'
 import { EDGE, Fluid, filmOf, linksOf, type Film } from './remesh/tension'
 import { SurfaceHit, prepareSource, type PreparedSource } from './source'
@@ -156,9 +156,12 @@ export function createSession(): Session {
       const cloud = new Cloud()
       timed('msFields', () => seed(ctx, cloud))
       const fluid = new Fluid(cloud.count)
+      // The vertices on the cut are those of both halves.
+      let onCut = 0
+      if (plane) for (let i = plane.axis; i < ctx.candidates.count * 3; i += 3) if (ctx.candidates.positions[i] === Math.fround(plane.at)) onCut++
       if (source === model) settled = null
 
-      let pass = 0, restMove = 0, relaxed = 0, holds = 0, along = 0
+      let pass = 0, restMove = 0, relaxed = 0, holds = 0, along: string[] = []
       const snapshot = (final: boolean, stopped: Stats['stopped'], film: Film | null = null): RunEvent => {
         const { candidates } = ctx, { count, positions: p, starts: s, sizes } = cloud
         let travel = 0
@@ -170,8 +173,8 @@ export function createSession(): Session {
         const stats: Stats = {
           ...ZERO_STATS,
           spheres: count * sides, loose: fluid.loose * sides, rounds: pass, ms: performance.now() - began, stopped,
-          candidates: candidates.count * sides, filled: candidates.filled * sides, typicalEdge: candidates.typicalEdge / ctx.percentOfD,
-          holds: holds * sides, loops: along, restMove: restMove * 100, travelMean: count ? travel / count : 0,
+          candidates: candidates.count * sides - onCut, filled: candidates.filled * sides, typicalEdge: candidates.typicalEdge / ctx.percentOfD,
+          holds: holds * sides, loops: along.length, loopNames: along, restMove: restMove * 100, travelMean: count ? travel / count : 0,
           added: fluid.added * sides, dropped: fluid.dropped * sides, relaxed, connected, ...times,
         }
         if (source === model) result = { fluid: mesh, mesh: null, stats }
@@ -245,7 +248,7 @@ export function createSession(): Session {
         ctx.field.closest(x, y, z, hit)
         return Math.hypot(hit.x - x, hit.y - y, hit.z - z) < near
       }
-      const mesh = ctx.mirror ? wholeMesh(made, ctx.mirror, onSurface) : made
+      const mesh = used(ctx.mirror ? wholeMesh(made, ctx.mirror, onSurface) : made)
 
       // The squares that are a face of the mesh as they are: the same four vertices.
       let whole = direct ? cloud.count : 0
@@ -265,7 +268,7 @@ export function createSession(): Session {
         bonded: anchors ? bonded / anchors : 0,
         whole: cloud.count ? whole / cloud.count : 0,
         ...measureQuads(ctx, made),
-        ...(ctx.mirror ? { vertices: mesh.points.length / 3, quads: mesh.quads.length / 4, regular: regularShare(mesh.quads, mesh.quads.length / 4, mesh.points.length / 3) } : {}),
+        ...measureBoth(mesh),
         msRebuild: performance.now() - began,
       }
       if (result === from) result = { fluid: from.fluid, mesh, stats }

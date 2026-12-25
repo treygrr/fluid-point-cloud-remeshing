@@ -68,7 +68,9 @@ const tools = computed(() => store.canBrush || (store.fluid !== null && (store.s
 const sizing = ref(false)
 const sizeSlider = fingerSlider(() => brush.size, to => { sizing.value = true; brush.size = to }), strengthSlider = fingerSlider(() => brush.strength, to => { brush.strength = to })
 /** The points of the loops can be taken: not while a brush is. */
-const adjusting = computed(() => store.adjusting && brush.tool === 'orbit')
+const adjusting = computed(() => store.adjusting && brush.tool === 'orbit' && view.settings.loops)
+// Loops that are laid or looked for are to be seen, whatever was hidden before.
+watch(() => store.step === 'face' || store.placing !== null, facing => { if (facing) view.settings.source = view.settings.loops = true })
 
 // The view follows the step, and what is made in it. What the user looks at in the meantime is up to the tabs.
 const own = computed(() => infoOf(store.step).view)

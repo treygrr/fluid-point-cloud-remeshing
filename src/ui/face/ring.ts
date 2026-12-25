@@ -157,7 +157,13 @@ export function startRing(part: FacePart, { place, eye, up: above, view }: Press
       const [name, twin] = names
       if (!mirror) return [{ name, part, twin, points }]
       if (pair) {
-        for (const p of points) p[axis] = middle + here * Math.max(here * (p[axis] - middle), LAY.APART * side)
+        points.forEach((p, i) => {
+          if (here * (p[axis] - middle) >= LAY.APART * side) return
+          p[axis] = middle + here * LAY.APART * side
+          // Back onto the surface: it was moved along the plane that is seen.
+          const off = less(p, at), on = patch.near(dot(off, right), dot(off, up), level, most)
+          if (on && here * (on[axis] - middle) > 0) points[i] = on
+        })
         return [{ name, part, twin, points }, { name: twin, part, twin: name, points: points.map(image) }]
       }
       points[0][axis] = points[count / 2][axis] = middle

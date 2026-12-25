@@ -208,6 +208,11 @@ export const useAppStore = defineStore('app', () => {
   function moveLoopPoint(name: string, at: number, to: [number, number, number]): void {
     const loop = loops.value.find(l => l.name === name), n = loop?.points.length ?? 0, m = mirror.value
     if (!loop) return
+    // With symmetry a point stays on its side of the middle: beyond it the loops of both sides would be tangled.
+    if (m) {
+      const from = loop.points[at][m.axis] - m.at, middle = loop.twin === name && at === (n - at) % n
+      if (!middle && from !== 0 && from * (to[m.axis] - m.at) <= 0) return
+    }
     const image = [...to] as [number, number, number], moved = new Map<string, Map<number, [number, number, number]>>([[name, new Map([[at, to]])]])
     if (m) {
       image[m.axis] = 2 * m.at - image[m.axis]
@@ -238,6 +243,7 @@ export const useAppStore = defineStore('app', () => {
     loopsPast.value = loopsNext.value = []
     placing.value = null
     laying.value = false
+    for (const part of Object.keys(loopParts) as FacePart[]) loopParts[part] = true
   }
 
   /** Looks for a face on the model, and lays the loops around its eyes, nose and mouth. */
@@ -399,6 +405,12 @@ export const useAppStore = defineStore('app', () => {
     const why = error.value
     await bringBack(before)
     if (token === modelToken) error.value = why
+  }
+
+  /** Goes on to the mesh without loops, also where the fluid goes along some that were removed since. */
+  async function withoutLoops(): Promise<void> {
+    if (applied.value) await applyLoops()
+    goTo('mesh')
   }
 
   /** A fluid that was set aside, with the strokes that it had: the last one, or the one from before the first loops. */
@@ -776,7 +788,7 @@ export const useAppStore = defineStore('app', () => {
     source, sourceMesh, status, error, progress, fluid, stats, settled, mesh, params, autoRun,
     canBrush, undoCount, redoCount, canUndo, canRedo, changed, baked, look, bakeSettings, paint, hasTexturePlaces, coat, notice,
     asking, mirror, plane, choosePlane, setSymmetry, face, loops, loopParts, loopsUsed, adjusting, placing, laying, noteLoops, forgetDrag, moveLoopPoint, layLoops, removeLoops, lookForFace,
-    applied, loopsWaiting, applyLoops, stale, strokeCount,
+    applied, loopsWaiting, applyLoops, withoutLoops, stale, strokeCount,
     step, free, warning, answer, canGo, enter, goTo, simulate, openFiles, openSample,
     setParams, resetParams, run, runQuietly, cancel, rebuild, rebuildQuietly, loadFiles, loadSample, exportObj,
     bake, bakeQuietly, bakeFiles, addPictures, brush, undo, redo, dismissError,

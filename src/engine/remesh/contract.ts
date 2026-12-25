@@ -297,4 +297,4 @@ export type Join = (ctx: RunContext, cloud: Cloud, prior?: Uint32Array) => Gener
 
 /** The figures of the mesh, from the snapshot alone and the model. Must not: trust anything the join reports. */
 export type MeasureQuads = (ctx: RunContext, mesh: Snapshot)
-  => Pick<Stats, 'vertices' | 'quads' | 'regular' | 'sineMean' | 'weak' | 'folded' | 'distMax'>
+  => Pick<Stats, 'vertices' | 'quads' | 'regular' | 'open' | 'crowded' | 'sineMean' | 'weak' | 'folded' | 'distMax'>
