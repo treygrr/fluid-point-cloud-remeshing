@@ -6,9 +6,9 @@ import type { Places } from './shots'
 
 type Point = [number, number]
 
-export type FacePart = 'eyes' | 'nose' | 'mouth'
+export type FacePart = 'eyes' | 'nose' | 'mouth' | 'ears'
 /** A closed line over the face through its points. `twin`: the loop that is its image in the mirror, itself for one that
- *  goes over the middle, whose first point lies there. Point i of an eye has its image at i of the other one; point i of
+ *  goes over the middle, whose first point lies there. Point i of an eye or an ear has its image at i of the other one; point i of
  *  the nose and the mouth at n - i of the same. */
 export interface FaceLoop { name: string; part: FacePart; twin: string; points: Vec3[] }
 
@@ -23,7 +23,14 @@ const LEFT_EYE = [263, 249, 390, 373, 374, 380, 381, 382, 362, 398, 384, 385, 38
 /** Forehead, chin, and the two sides of the face. */
 export const FRAME = { top: 10, chin: 152, right: 234, left: 454 } as const
 
-const POINTS = { eye: 16, nose: 16, mouth: 20 }
+const POINTS = { eye: 16, nose: 16, mouth: 20, ear: 16 }
+/** All in heights of the face. */
+const EAR = {
+  WIDE: 0.15,            // an ear is narrower than twice this: what is, and stands out, may be one,
+  OUT: 0.04,             // if it stands out this far
+  LEAST: 0.012, MOST: 0.25,     // its area
+  AROUND: 0.05,          // the loop goes this far around it, on the head
+} as const
 const EYE = {
   AROUND: 1.7,           // of the width of the eye found: how far from its middle the eyeball is looked for
   BENDS: [9, 13, 18, 25, 34],   // degrees over a few pixels: what is taken for its rim, tried one after another
@@ -186,6 +193,60 @@ function soften(ring: number[]): number[] {
   let now = ring.map((_, k) => [-3, -2, -1, 0, 1, 2, 3].map(i => ring[(k + i + n) % n]).sort((a, b) => a - b)[3])
   for (let pass = 0; pass < 6; pass++) now = now.map((r, k) => (now[(k + n - 1) % n] + 2 * r + now[(k + 1) % n]) / 4)
   return now
+}
+
+/** The loop around an ear, in a picture of the side of the head: the landmarker knows no ears, so it is what stands out
+ *  there. `out`: the way that the picture is taken against; `height`: of the face; `width`: of the model in the picture;
+ *  `forward`: 1 if the face looks to the right in the picture, else -1. From the front of the ear downwards. */
+export function earLoop(places: Places, out: Vec3, height: number, width: number, forward: 1 | -1): Vec3[] | null {
+  const n = 128, step = places.size / n, cell = width / n, r = Math.round((EAR.WIDE * height) / cell), far = -1e9
+  const high = new Float64Array(n * n).fill(far)
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+    const x = Math.floor((i + 0.5) * step), y = Math.floor((j + 0.5) * step)
+    if (places.has(x, y)) { const p = places.at(x, y); high[j * n + i] = p[0] * out[0] + p[1] * out[1] + p[2] * out[2] }
+  }
+  // The head without what is narrower than a disc: the lowest place under the disc, and of those the highest.
+  const disc: [number, number][] = []
+  for (let j = -r; j <= r; j++) for (let i = -r; i <= r; i++) if (i * i + j * j <= r * r) disc.push([i, j])
+  const over = (from: Float64Array, pick: (a: number, b: number) => number): Float64Array => {
+    const to = new Float64Array(n * n)
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+      let x = from[j * n + i]
+      for (const [a, b] of disc) if (i + a >= 0 && j + b >= 0 && i + a < n && j + b < n) x = pick(x, from[(j + b) * n + i + a])
+      to[j * n + i] = x
+    }
+    return to
+  }
+  const head = over(over(high, Math.min), Math.max), of = new Uint8Array(n * n)
+  let best: number[] | null = null, most = 0
+  for (let first = 0; first < n * n; first++) {
+    const stands = (p: number): boolean => high[p] > far && high[p] - head[p] > EAR.OUT * height && head[p] > far
+    if (of[first] || !stands(first)) continue
+    const list = [first]
+    let edge = false
+    of[first] = 1
+    for (let h = 0; h < list.length; h++) {
+      const p = list[h], i = p % n, j = (p / n) | 0
+      if (i < 1 || j < 1 || i > n - 2 || j > n - 2) { edge = true; continue }
+      for (const q of [p - 1, p + 1, p - n, p + n]) if (!of[q] && stands(q)) { of[q] = 1; list.push(q) }
+    }
+    const area = (list.length * cell * cell) / (height * height)
+    if (edge || area < EAR.LEAST || area > EAR.MOST) continue
+    // The picture has the place of the ear in its middle.
+    const cx = list.reduce((s, p) => s + (p % n), 0) / list.length, cy = list.reduce((s, p) => s + ((p / n) | 0), 0) / list.length
+    const away = (Math.hypot(cx - n / 2, cy - n / 2) * cell) / height, score = area * Math.exp(-((away / 0.3) ** 2))
+    if (score > most) { most = score; best = list }
+  }
+  if (!best || most < 0.3 * EAR.LEAST) return null
+  const cx = best.reduce((s, p) => s + (p % n), 0) / best.length, cy = best.reduce((s, p) => s + ((p / n) | 0), 0) / best.length
+  const ring = soften(rim(best, n)), m = ring.length, line: Point[] = []
+  for (let k = 0; k < 64; k++) {
+    const turn = (k / 64) * 2 * Math.PI, x = forward * Math.cos(turn), y = Math.sin(turn)
+    const at = (((Math.atan2(y, x) / (2 * Math.PI)) * m) % m + m) % m, i = Math.floor(at)
+    const R = ring[i % m] + (at - i) * (ring[(i + 1) % m] - ring[i % m]) + 0.5 + (EAR.AROUND * height) / cell
+    line.push([(cx + 0.5 + x * R) * step, (cy + 0.5 + y * R) * step])
+  }
+  return lift(places, evenly(line, POINTS.ear), 0.02 * height)
 }
 
 /** The points of a line in the picture on the surface. A point that fell into a gap, as between the lips, comes back to

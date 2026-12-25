@@ -28,3 +28,11 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## MediaPipe
+
+https://github.com/google-ai-edge/mediapipe
+
+The page uses the library `@mediapipe/tasks-vision` and the model Face Landmarker (`src/worker/face_landmarker.task`,
+unchanged) to find the face of a model. Copyright The MediaPipe Authors. Apache License, Version 2.0:
+https://www.apache.org/licenses/LICENSE-2.0 (a copy is in `licenses/Apache-2.0.txt`)

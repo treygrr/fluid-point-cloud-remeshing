@@ -301,9 +301,10 @@ export function* buildPlan(ctx: RunContext, stage: string, log: ((text: string) 
 
   // Loops that cannot all be kept: once more without the one that matters least, if that closes better.
   if (fewest > 0 && tracks.length > 1 && !fewer) {
-    const last = tracks[tracks.length - 1].name
+    // Of a pair both go.
+    const kindOf = (name: string): string => name.split(' ').pop()!, last = kindOf(tracks[tracks.length - 1].name)
     log?.(`without the loop ${last}`)
-    const plan = yield* buildPlan({ ...ctx, loops: ctx.loops?.filter(loop => loop.name !== last) }, stage, log, true)
+    const plan = yield* buildPlan({ ...ctx, loops: ctx.loops?.filter(loop => kindOf(loop.name) !== last) }, stage, log, true)
     if (plan.counts.flaws < fewest) return plan
   }
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// Symmetry, and the loops around the eyes, the nose and the mouth of a face. Both can be changed at any time; what was
+// Symmetry, and the loops around the eyes, the nose, the mouth and the ears of a face. Both can be changed at any time; what was
 // made of the model before is made anew.
 import { computed } from 'vue'
 import type { FacePart } from '../face/outlines'
@@ -9,7 +9,7 @@ import PlaneChoice from './PlaneChoice.vue'
 
 const store = useAppStore()
 const busy = computed(() => !store.source || store.asking || store.status === 'loading' || store.status === 'rebuilding' || store.status === 'baking')
-const PARTS: readonly { part: FacePart; label: string }[] = [{ part: 'eyes', label: 'Eyes' }, { part: 'nose', label: 'Nose' }, { part: 'mouth', label: 'Mouth' }]
+const PARTS: readonly { part: FacePart; label: string }[] = [{ part: 'eyes', label: 'Eyes' }, { part: 'nose', label: 'Nose' }, { part: 'mouth', label: 'Mouth' }, { part: 'ears', label: 'Ears' }]
 const FACE = { unasked: 'Not looked for yet.', looking: 'Looking for a face…', none: 'No face was found.', found: '' }
 const again = (): void => { if (store.mirror) void store.setSymmetry(true) }
 async function look(): Promise<void> {
@@ -51,14 +51,14 @@ async function look(): Promise<void> {
       <p class="dim">{{ FACE[store.face] }}</p>
       <button
         v-if="store.source && store.face !== 'looking'" class="btn small" :disabled="busy || store.status === 'running'" data-action="find-face"
-        title="Looks for a face on the model, and lays edge loops around its eyes, nose and mouth. It is done on your computer." @click="look"
+        title="Looks for a face on the model, and lays edge loops around its eyes, nose, mouth and ears. It is done on your computer." @click="look"
       >Find Face</button>
     </template>
   </details>
 </template>
 
 <style scoped>
-.parts { display: flex; gap: 12px; margin-bottom: 7px; }
+.parts { display: flex; flex-wrap: wrap; gap: 5px 12px; margin-bottom: 7px; }
 .parts i { width: 9px; height: 9px; border-radius: 50%; }
 p { margin: 5px 0; }
 </style>

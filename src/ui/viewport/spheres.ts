@@ -236,12 +236,18 @@ export class Spheres {
     if (corners !== this.corners) this.corners.set(corners)
     this.anchors.geometry.attributes.position.needsUpdate = true
     this.anchors.geometry.setDrawRange(0, rows * 4)
-    this.anchors.material.size = (ANCHOR * meanSide(mesh.sizes)) / Math.tan((this.fov * Math.PI) / 360)
+    this.anchorSize = (ANCHOR * meanSide(mesh.sizes)) / Math.tan((this.fov * Math.PI) / 360)
     this.mesh = mesh
     this.show(this.shown.spheres, this.shown.squares, this.shown.anchors, this.shown.links)
   }
 
   private mesh: Snapshot | null = null
+  private anchorSize = 0
+
+  /** How much of the height of the canvas the pane has that is drawn next: three.js sizes points by the whole of it. */
+  setPane(part: number): void {
+    this.anchors.material.size = this.anchorSize * part
+  }
 
   /** The colours of the spheres and of their squares: with the connections shown, those with an open side stand out. */
   private colour(mesh: Snapshot): void {

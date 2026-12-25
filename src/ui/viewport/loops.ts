@@ -9,7 +9,7 @@ import { curve } from '../face/outlines'
 import type { FaceLoop, FacePart } from '../face/outlines'
 import { ROUND, changeShader, nearer } from './shaders'
 
-export const LOOP_COLOURS: Readonly<Record<FacePart, string>> = { eyes: '#45d3ff', mouth: '#ff6fae', nose: '#b6ee4c' }
+export const LOOP_COLOURS: Readonly<Record<FacePart, string>> = { eyes: '#45d3ff', mouth: '#ff6fae', nose: '#b6ee4c', ears: '#c9a2ff' }
 const WIDTH = 3, HANDLE = 11           // pixels of the window
 
 export class LoopLayer {

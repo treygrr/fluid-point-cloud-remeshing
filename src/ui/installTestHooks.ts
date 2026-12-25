@@ -35,5 +35,9 @@ export function installTestHooks(store: AppStore, viewport: () => Viewport | nul
     mesh: () => store.mesh,
     drawn: () => viewport()?.counts() ?? null,
     setView: partial => { Object.assign(view.settings, partial) },
+    showView(name) {
+      if (name === 'all') { if (view.panes.length < 4) view.toggleAll() } else if (name) view.open(name)
+      return view.panes.map(p => p.view)
+    },
   }
 }

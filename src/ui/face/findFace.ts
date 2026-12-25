@@ -3,7 +3,7 @@
 import type { SourceInfo, SourceInput, Vec3 } from '../../engine/types'
 import type { FaceAnswer, FaceRequest } from '../../worker/face.worker'
 import type { Coat } from '../viewport/painted'
-import { FRAME, outlinesOf } from './outlines'
+import { FRAME, earLoop, outlinesOf } from './outlines'
 import type { FaceLoop } from './outlines'
 import { Shots } from './shots'
 import type { Look, Places } from './shots'
@@ -14,6 +14,8 @@ const FACE = {
   TOPS: [0.34, 0.17],    // of its height
   STRAIGHT: 0.92,        // seen this straight on (the cosine) it is found: no more pictures
   FILLS: 1.75,           // times the height of the face: how much a picture of it alone shows
+  EAR_FILLS: 1.3,        // times the height of the face: how much a picture of an ear shows,
+  EAR_BEHIND: 0.12,      // and how far behind the side of the face its middle is
   SIZE: [0.55, 1.8],     // the height of the face in the second picture, against that in the first: else it was no face
 } as const
 
@@ -89,7 +91,15 @@ export async function findFace(
       const places = shots.places(look), pose = poseOf(places, marks)
       if (!pose || pose.height < FACE.SIZE[0] * best.height || pose.height > FACE.SIZE[1] * best.height) return null
       if (round === 1) {
-        const loops = outlinesOf(places, marks)
+        const loops = outlinesOf(places, marks), { front, up } = look, left = unit(cross(up, front)), width = FACE.EAR_FILLS * pose.height
+        // The ears, from the sides: a little behind where the face ends.
+        const ears = ([[FRAME.right, -1], [FRAME.left, 1]] as const).map(([mark, side]) => {
+          const p = places.near(marks[mark * 3] * places.size, marks[mark * 3 + 1] * places.size, 40)
+          if (!p) return null
+          const at = p.map((x, k) => x - FACE.EAR_BEHIND * pose.height * front[k]) as Vec3, out = left.map(x => side * x) as Vec3
+          return earLoop(shots.places({ at, front: out, up, width }), out, pose.height, width, side > 0 ? -1 : 1)
+        })
+        if (ears[0] && ears[1]) loops.push({ name: 'Right Ear', part: 'ears', twin: 'Left Ear', points: ears[0] }, { name: 'Left Ear', part: 'ears', twin: 'Right Ear', points: ears[1] })
         return loops.length > 0 ? loops : null
       }
       best = { ...pose, straight: 1 }

@@ -1,13 +1,14 @@
 # Fluid spheres: the method
 
 This branch (`fluid-spheres`) is the app stripped back to one thing: import a model, simulate a fluid on it at a lower
-vertex density, and rebuild the model from the fluid as a mesh of quads. The brushes, seams, symmetry, point edit and
+vertex density, and rebuild the model from the fluid as a mesh of quads. The paint brushes, seams, point edit and
 the incremental run of the branch `symmetric-cloud-and-point-squares` are not here, and neither is the long design
 document of that method: it is in that branch.
 
 ## 1. What the app does
 
-1. **Import.** Open…, drop a file, or Samples. OBJ, STL, PLY, GLB, GLTF, FBX.
+1. **Import.** Open…, drop a file, or Samples. OBJ, STL, PLY, GLB, GLTF, FBX. For an opened file the page asks whether
+   symmetry is wanted, and looks for a face: section 7.
 2. **Density.** The share of the model's vertices that become spheres (0.1 to 100 percent, 30 at the start). With Fill
    Long Gaps on, long edges and long faces first get vertices of their own, so that a long flat face has spheres too.
 3. **Simulate.** The squares are planned for the whole model first. Then the spheres, which start on vertices of the
@@ -111,8 +112,8 @@ is rebuilt from the fluid as it is.
 - Size (`[` and `]`) is on the screen, in pixels; Strength is the part of the way the spheres go.
 - Every stroke can be taken back and done again (Ctrl/Cmd+Z, with Shift to redo), 30 strokes deep.
 - Next to the fluid, with Alt, and with the other buttons the pointer turns the view as always. Esc puts the brush down.
-- A mesh that was rebuilt before a stroke is rebuilt again by itself after it. With a brush chosen the bubbles are
-  shown on the mesh.
+- A mesh that was rebuilt before a stroke is rebuilt again by itself after it. Choosing a brush brings up the Fluid view
+  if it is not shown. With symmetry a stroke acts on both sides.
 
 The page finds the sphere under the pointer itself (`viewport/picking.ts`: ray against the spheres), and sends the
 engine the strokes (`Session.brush`, `Session.history`).
@@ -142,7 +143,36 @@ ending. A picture named ORM is occlusion, roughness and metalness in one: the la
 Limits: a mesh of many scraps gets many charts (the hair: 4,740, a third of the texture used at 2048), with a few
 texels that overlap. Where two parts of the original nearly touch, such as under laces, edges can look ragged.
 
-## 7. Code
+## 7. Symmetry and faces
+
+**Symmetry** (`src/engine/symmetry.ts`). The model is cut at a plane and one half is kept and planned. The cut is an open
+border, which the plan holds as a hard line, so there is an edge loop down the middle. The fluid and the mesh are then
+mirrored, corner for corner. The plane is guessed from the model (`findMirrors`: how far each axis is from mirroring
+it), and can be chosen in Settings, with the side that is kept. The bake reads the kept half and its image.
+
+**The face** (`src/ui/face/`). Pictures of the model are taken from several sides, and MediaPipe's Face Landmarker looks for a
+face in them, in a worker of its own (`src/worker/face.worker.ts`). It runs in the browser from files of the page. The
+library would report its use to a server of Google: the worker lets no request leave the page's own origin.
+From the landmarks come the loops of the nose and the mouth. An eye is the eyeball as the geometry has it, for the
+landmarks are off on large drawn eyes. Ears have no landmarks: an ear is what stands out in a picture of the side of the
+head, and both have to be found. The dots of the loops can be dragged (Adjust Loops).
+
+**In the plan** (`src/engine/remesh/loops.ts`, `plan.ts`). A loop is a row of squares on either side of a line: directions
+follow it and it is a whole number of sides long. Hard edges beside a loop make way for it. A few ways and sizes are
+tried, and the plan with the fewest flaws is kept. If flaws are left, the plan is made once more without the kind of
+loop that matters least (Results, Face Loops, says how many are left).
+
+Limits: tried on one stylised head only. On that head, without symmetry, at 2% the loops of the nose and the ears are left out.
+
+## 8. The views (`src/ui/viewport/`)
+
+Base, Fluid, Retopologized and Baked are tabs over the viewport (keys 1 to 4; 5 or All Four shows all of them). A press shows
+one alone. A tab dragged onto the middle of a pane takes its place, and near a side it splits the pane (`dock.ts`,
+`layout.ts`). There is one scene and one camera: each pane draws its own layers into its part of the canvas
+(`Viewport.arrange`), and turning one turns all. Where one view is shown, it follows the work: Base when a model is opened,
+Fluid when it is simulated, Retopologized when it is rebuilt, Baked when it is baked.
+
+## 9. Code
 
 | Where | What |
 | --- | --- |
@@ -157,6 +187,8 @@ texels that overlap. Where two parts of the original nearly touch, such as under
 | `src/engine/remesh/linescale.ts` | hard lines at the size of the squares |
 | `src/engine/remesh/triangulate.ts`, `pair.ts` | the join |
 | `src/engine/bake/` | the bake |
+| `src/engine/symmetry.ts` | cutting a model in half, and mirroring what is made of it |
+| `src/engine/remesh/loops.ts` | the loops of a face as rows of the plan |
 | `src/engine/source/` | reading and cleaning a model, closest points |
 | `src/worker/` | the engine in a Web Worker |
 | `src/ui/` | the page: `store.ts`, `viewport/` (three.js; `spheres.ts` draws spheres, squares and anchors; `brushInput.ts` is the pointer as a brush), `panels/` |
@@ -168,7 +200,7 @@ and so on): those sections are in the branch `symmetric-cloud-and-point-squares`
 `npm test` runs the tests that are left: of reading a model, the tables and the grid. The simulation, the rebuild
 and the bake have no tests of their own yet.
 
-## 8. Where it stands
+## 10. Where it stands
 
 Measured with `npm run bench` (regular = inner vertices with four edges). "Before" is the film that looked one square
 ahead instead of planning the whole model.

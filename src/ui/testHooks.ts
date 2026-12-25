@@ -9,7 +9,7 @@ export interface TestHooks {
   setParams(partial: Partial<Params>): void
   /** Answers the question that is asked when a file was opened, or changes it later; resolves when the face was looked for. */
   setSymmetry(on: boolean, plane?: { axis?: 0 | 1 | 2; side?: 1 | -1 }): Promise<void>
-  /** The loops around the eyes, the nose and the mouth. */
+  /** The loops around the eyes, the nose, the mouth and the ears. */
   face(): { state: string; loops: { name: string; points: [number, number, number][] }[] }
   run(): Promise<Stats>                  // simulates the fluid; resolves with the final stats
   rebuild(): Promise<Stats>              // rebuilds the mesh from the fluid at rest
@@ -27,6 +27,8 @@ export interface TestHooks {
   /** What the viewport draws. */
   drawn(): { spheres: number; squares: number; anchors: number; links: number; quads: boolean; model: boolean } | null
   setView(partial: Record<string, boolean>): void
+  /** Shows one view alone, or all four; without a name it only says which are shown. */
+  showView(view?: 'base' | 'fluid' | 'mesh' | 'baked' | 'all'): string[]
 }
 
 declare global {

@@ -30,7 +30,7 @@ export function resultSections(stats: Stats | null, rebuilt: boolean, running: b
       fluid('Holds', s => count(s.holds),
         'Places on the hard edges and corners of the model where the film is held: anchors lie there, and stay.'),
       fluid('Face loops', s => count(s.loops),
-        'Loops around the eyes, the nose and the mouth that the squares go along. One that is too small for squares of this size, or too near to another, is left out. With symmetry an eye counts once.'),
+        'Loops around the eyes, the nose, the mouth and the ears that the squares go along. One that is too small for squares of this size, or too near to another, is left out. With symmetry an eye and an ear count once.'),
       fluid('Travel', s => `${ratio(s.travelMean)} sides`,
         'How far a sphere is from the vertex it started on, in the mean, in sides of its square.'),
       fluid('Added for gaps', s => count(s.added),

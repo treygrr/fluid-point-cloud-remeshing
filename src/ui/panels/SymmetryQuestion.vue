@@ -28,7 +28,7 @@ const says = computed(() => {
 </template>
 
 <style scoped>
-.card { position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%); display: grid; gap: 9px; width: min(430px, calc(100% - 32px));
+.card { position: absolute; left: 16px; bottom: 16px; z-index: 2; display: grid; gap: 9px; width: min(430px, calc(100% - 32px));
   padding: 13px 15px; background: var(--panel-raised); border: 1px solid var(--accent); border-radius: 7px; box-shadow: 0 8px 28px #0008; line-height: 1.45; }
 .card b { font-size: 14px; font-weight: 600; }
 .card p { color: var(--text-dim); }

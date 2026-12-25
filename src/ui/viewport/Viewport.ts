@@ -10,6 +10,7 @@ import type { Mirror, Snapshot, SourceInfo, SourceInput, Vec3 } from '../../engi
 import type { FaceLoop } from '../face/outlines'
 import { DEFAULT_VIEW } from '../store'
 import type { Look, ViewSettings } from '../store'
+import type { Pane } from './layout'
 import { BakedLayer } from './baked'
 import { coatGeometry, coatMaterials, disposeCoat } from './painted'
 import type { Coat } from './painted'
@@ -49,13 +50,20 @@ const centreOf = (info: SourceInfo): Vec3 => [
 /** The edges of the original mesh are blue, to be told from those of the quads: on its faces, and with none. */
 const MODEL_EDGE = { on: 0x2c5fa3, bare: 0x5f93d6 }
 
+/** A pane: a view of what there is, in a part of the canvas, with the element over it that the pointer turns it by. All of
+ *  them look at the model from the same place. */
+interface PaneState extends Pane { pad: HTMLDivElement; controls: OrbitControls }
+
 export class Viewport {
   readonly scene = new Scene()
   readonly camera = new PerspectiveCamera(FOV, 1, 0.01, 100)
   readonly canvas: HTMLCanvasElement
 
   private readonly renderer: WebGLRenderer
-  private readonly controls: OrbitControls
+  private readonly panes = new Map<string, PaneState>()
+  private active: PaneState | null = null                    // where the pointer was last
+  private readonly target = new Vector3()                    // what the camera looks at and turns around
+  private orbiting = true
   private readonly model: Mesh<BufferGeometry, MeshStandardMaterial | MeshStandardMaterial[]>
   private readonly plain: MeshStandardMaterial               // of the model without its textures
   private coat: Coat | null = null                           // the textures and colours of the model
@@ -69,12 +77,11 @@ export class Viewport {
   private readonly ring = new BrushRing()
   private readonly loopsNearer = { value: 0 }
   readonly loops = new LoopLayer(this.loopsNearer)
-  private adjusting = false        // the loops are adjusted: they are shown whatever else is
+  private adjusting = false        // the points of the loops can be taken
   private readonly dimPlane = { value: new Vector4(...NOWHERE) }
   /** The plane of the symmetry, while it is chosen. */
   private readonly middle = new Mesh(new PlaneGeometry(1, 1), new MeshBasicMaterial({ color: 0xf0913a, transparent: true, opacity: 0.2, side: DoubleSide, depthWrite: false }))
   private readonly raycaster = new Raycaster()
-  private brushing = false         // a brush is chosen: the fluid stays shown on a rebuilt mesh
   private readonly observer: ResizeObserver
   private sourceMesh: SourceInput | null = null
   private readonly modelEdges = new LineSegments(new BufferGeometry(), new LineBasicMaterial())
@@ -86,6 +93,8 @@ export class Viewport {
   private fluidSide = 0            // the mean side of its squares
   private meshSide = 0             // the mean side that the mesh was rebuilt from
   private hasQuads = false
+  private asked = false            // the plane of the symmetry is chosen
+  private ringed = false           // the ring of the brush is on the fluid
   private view: ViewSettings = { ...DEFAULT_VIEW }
   private frameRequest = 0
 
@@ -116,14 +125,76 @@ export class Viewport {
     this.middle.visible = false
     this.middle.renderOrder = 5
 
-    this.controls = new OrbitControls(this.camera, this.canvas)
-    this.controls.zoomToCursor = true
-    this.controls.mouseButtons = { LEFT: MOUSE.ROTATE, MIDDLE: MOUSE.PAN, RIGHT: MOUSE.PAN }
-    this.controls.addEventListener('change', () => this.requestRender())
+    // The camera is that of the pane under the pointer before the controls of it are asked: they reckon with its shape.
+    for (const type of ['pointermove', 'pointerdown', 'wheel'] as const) {
+      host.addEventListener(type, event => { this.activate(event.clientX, event.clientY) }, { capture: true, passive: true })
+    }
+    this.setPanes([{ view: 'base', x: 0, y: 0, w: 1, h: 1 }])
 
     this.observer = new ResizeObserver(() => this.resize())
     this.observer.observe(host)
     this.resize()
+  }
+
+  /** Which views are shown, and where. */
+  setPanes(panes: readonly Pane[]): void {
+    const before = this.panes.size > 0 ? this.fit() : 0
+    for (const [view, { pad, controls }] of this.panes) {
+      if (panes.some(p => p.view === view)) continue
+      controls.dispose(); pad.remove()
+      this.panes.delete(view)
+      if (this.active?.view === view) this.active = null
+    }
+    for (const pane of panes) {
+      let state = this.panes.get(pane.view)
+      if (!state) {
+        const pad = document.createElement('div')
+        pad.style.position = 'absolute'
+        this.host.appendChild(pad)
+        const controls = new OrbitControls(this.camera, pad)
+        controls.target = this.target
+        controls.zoomToCursor = true
+        controls.mouseButtons = { LEFT: MOUSE.ROTATE, MIDDLE: MOUSE.PAN, RIGHT: MOUSE.PAN }
+        controls.enabled = this.orbiting
+        controls.addEventListener('change', () => this.requestRender())
+        this.panes.set(pane.view, state = { ...pane, pad, controls })
+      }
+      Object.assign(state, pane)
+      Object.assign(state.pad.style, { left: `${pane.x * 100}%`, top: `${pane.y * 100}%`, width: `${pane.w * 100}%`, height: `${pane.h * 100}%` })
+    }
+    // As much of the model is seen as before.
+    if (before > 0 && this.source) this.camera.position.sub(this.target).multiplyScalar(this.fit() / before).add(this.target)
+    this.setLimits()
+    this.requestRender()
+  }
+
+  private setLimits(): void {
+    for (const { controls } of this.panes.values()) {
+      if (this.source) { controls.minDistance = this.source.diagonal * 0.01; controls.maxDistance = this.source.diagonal * 20 }
+      controls.update()
+    }
+  }
+
+  /** How far away the camera has to be for all of the model to be seen in every pane, in radii of the model. */
+  private fit(): number {
+    const vertical = (this.camera.fov * Math.PI) / 360, width = Math.max(1, this.host.clientWidth), height = Math.max(1, this.host.clientHeight)
+    let far = 0
+    for (const { w, h } of this.panes.values()) far = Math.max(far, 1.12 / Math.sin(Math.min(vertical, Math.atan((Math.tan(vertical) * w * width) / (h * height)))))
+    return far
+  }
+
+  private activate(clientX: number, clientY: number): { pane: PaneState; x: number; y: number; w: number; h: number } | null {
+    const box = this.canvas.getBoundingClientRect()
+    if (!(box.width > 0 && box.height > 0)) return null
+    const px = (clientX - box.left) / box.width, py = (clientY - box.top) / box.height
+    for (const pane of this.panes.values()) {
+      if (px < pane.x || py < pane.y || px >= pane.x + pane.w || py >= pane.y + pane.h) continue
+      this.active = pane
+      this.camera.aspect = (pane.w * box.width) / (pane.h * box.height)
+      this.camera.updateProjectionMatrix()
+      return { pane, x: (px - pane.x) / pane.w, y: (py - pane.y) / pane.h, w: pane.w * box.width, h: pane.h * box.height }
+    }
+    return null
   }
 
   /** `mesh` is kept and drawn from as it is. Frames the camera on the model, unless it is the one before made another. */
@@ -143,15 +214,15 @@ export class Viewport {
     }
     if (mesh && info && !same) {
       this.camera.position.set(0.55, 0.4, 1)
-      this.controls.target.set(0, 0, 0)
+      this.target.set(0, 0, 0)
       this.frame()
     }
-    this.show()
+    this.requestRender()
   }
 
   /** Shows where the model would be made symmetrical, and darkens the side that would go; null ends that. */
   setMiddle(plane: Mirror | null): void {
-    this.middle.visible = plane !== null && this.source !== null
+    this.asked = plane !== null && this.source !== null
     this.dimPlane.value.set(...NOWHERE)
     if (plane && this.source) {
       const { axis, at, side } = plane, size = this.source.diagonal * 0.95, normal: Vec3 = [0, 0, 0]
@@ -168,12 +239,12 @@ export class Viewport {
   setLoops(loops: readonly FaceLoop[], adjusting: boolean): void {
     this.loops.set(loops)
     this.adjusting = adjusting
-    this.show()
+    this.requestRender()
   }
 
   /** The place on the model under a place of the window. */
   pickModel(clientX: number, clientY: number): Vec3 | null {
-    if (!this.model.visible || !this.aimAt(clientX, clientY)) return null
+    if (this.aimAt(clientX, clientY) !== 'base' || !this.source) return null
     const hit = this.raycaster.intersectObject(this.model, false)[0]
     return hit ? hit.point.toArray() as Vec3 : null
   }
@@ -183,22 +254,17 @@ export class Viewport {
     if (coat === this.coat) return
     this.coat = coat
     this.modelShown = ''
-    this.show()
+    this.requestRender()
   }
 
   /** Moves the camera so that the whole model is seen, from the direction it looks from now. */
   frame(): void {
     if (!this.source) return
     const centre = new Vector3(...centreOf(this.source))
-    const direction = this.camera.position.clone().sub(this.controls.target).normalize()
-    const vertical = (this.camera.fov * Math.PI) / 360
-    const horizontal = Math.atan(Math.tan(vertical) * this.camera.aspect)
-    const distance = (this.radius * 1.12) / Math.sin(Math.min(vertical, horizontal))
-    this.controls.target.copy(centre)
-    this.camera.position.copy(centre).addScaledVector(direction, distance)
-    this.controls.minDistance = this.source.diagonal * 0.01
-    this.controls.maxDistance = this.source.diagonal * 20
-    this.controls.update()
+    const direction = this.camera.position.clone().sub(this.target).normalize()
+    this.target.copy(centre)
+    this.camera.position.copy(centre).addScaledVector(direction, this.radius * this.fit())
+    this.setLimits()
     this.requestRender()
   }
 
@@ -207,61 +273,59 @@ export class Viewport {
     this.fluid = spheres && spheres.sizes.length > 0 ? spheres : null
     this.fluidSide = this.fluid ? meanSide(this.fluid.sizes) : 0
     this.spheres.set(this.fluid)
-    this.show()
+    this.requestRender()
   }
 
   /** The mesh that was rebuilt from the fluid; null removes it. */
   setMesh(mesh: Snapshot | null): void {
     this.hasQuads = this.quads.set(mesh)
     this.meshSide = mesh ? meanSide(mesh.sizes) : 0
-    this.show()
+    this.requestRender()
   }
 
   /** What was baked onto the mesh; null when there is nothing for the mesh that is shown. */
   setBaked(baked: Baked | null): void {
     this.baked.set(baked)
-    this.show()
+    this.requestRender()
   }
 
   setLook(look: Look): void {
     this.baked.setLook(look)
-    this.show()
+    this.requestRender()
   }
 
   /** Looks at the model, or at a place of it, from a side. `nearer`: how many times closer than for all of it. */
   lookFrom(from: Vec3, nearer = 1, at?: Vec3): void {
-    this.camera.position.copy(this.controls.target).add(new Vector3(...from))
+    this.camera.position.copy(this.target).add(new Vector3(...from))
     this.frame()
-    const way = this.camera.position.clone().sub(this.controls.target).divideScalar(nearer)
-    if (at) this.controls.target.set(...at)
-    this.camera.position.copy(this.controls.target).add(way)
-    this.controls.update()
+    const way = this.camera.position.clone().sub(this.target).divideScalar(nearer)
+    if (at) this.target.set(...at)
+    this.camera.position.copy(this.target).add(way)
+    this.setLimits()
     this.requestRender()
   }
 
   /** The sphere of the fluid under a place of the window, if the fluid is shown and one is there. */
   pick(clientX: number, clientY: number): Pick | null {
-    if (!this.fluid || !this.spheres.object.visible) return null
-    if (!this.aimAt(clientX, clientY)) return null
+    if (!this.fluid || this.aimAt(clientX, clientY) !== 'fluid') return null
     const { origin, direction } = this.raycaster.ray
     return pickSphere(this.fluid, origin.x, origin.y, origin.z, direction.x, direction.y, direction.z)
   }
 
-  /** Points the raycaster through a place of the window. */
-  private aimAt(clientX: number, clientY: number): boolean {
-    const box = this.canvas.getBoundingClientRect()
-    if (!(box.width > 0 && box.height > 0)) return false
-    const at = new Vector2(((clientX - box.left) / box.width) * 2 - 1, 1 - ((clientY - box.top) / box.height) * 2)
+  /** Points the raycaster through a place of the window, and says which view is there. */
+  private aimAt(clientX: number, clientY: number): string | null {
+    const at = this.activate(clientX, clientY)
+    if (!at) return null
     this.camera.updateMatrixWorld()
-    this.raycaster.setFromCamera(at, this.camera)
-    return true
+    this.raycaster.setFromCamera(new Vector2(at.x * 2 - 1, 1 - at.y * 2), this.camera)
+    return at.pane.view
   }
 
   /** Model units per pixel of the window, at the depth of a point. */
   pixelSize(point: Vec3): number {
     const forward = this.camera.getWorldDirection(new Vector3())
     const depth = new Vector3(point[0], point[1], point[2]).sub(this.camera.position).dot(forward)
-    return (2 * Math.max(depth, 0) * Math.tan((this.camera.fov * Math.PI) / 360)) / Math.max(1, this.canvas.clientHeight)
+    return (2 * Math.max(depth, 0) * Math.tan((this.camera.fov * Math.PI) / 360)) / Math.max(1, this.canvas.clientHeight * (this.active?.h ?? 1))
   }
 
   /** How far a move of the pointer by (dx, dy) pixels goes at the depth of `point`, in the plane of the screen. */
@@ -273,29 +337,28 @@ export class Viewport {
 
   /** The ring of the brush, on the fluid; null takes it away. */
   setRing(point: Vec3 | null, normal: Vec3 = [0, 0, 1], radius = 0, relaxing = false): void {
-    const shown = this.ring.object.visible
+    const shown = this.ringed
+    this.ringed = point !== null && radius > 0
     if (point) this.ring.set(point, normal, radius, RING_WIDTH * this.pixelSize(point), relaxing)
-    else this.ring.hide()
-    if (shown || this.ring.object.visible) this.requestRender()
+    if (shown || this.ringed) this.requestRender()
   }
 
   /** Whether the pointer moves the camera: off for as long as a brush stroke lasts. */
   set orbit(on: boolean) {
-    this.controls.enabled = on
-  }
-
-  /** With a brush chosen the fluid is shown also on a rebuilt mesh: it is what the brush works on. */
-  setBrushing(on: boolean): void {
-    if (this.brushing === on) return
-    this.brushing = on
-    if (!on) this.ring.hide()
-    this.show()
+    this.orbiting = on
+    for (const { controls } of this.panes.values()) controls.enabled = on
   }
 
   /** What is drawn: for tests. */
   counts(): { spheres: number; squares: number; anchors: number; links: number; quads: boolean; model: boolean } {
-    const fluid = this.spheres.object.visible ? this.spheres.counts() : { spheres: 0, squares: 0, anchors: 0, links: 0 }
-    return { ...fluid, quads: this.quads.object.visible, model: this.model.visible }
+    const out = { spheres: 0, squares: 0, anchors: 0, links: 0, quads: false, model: false }
+    for (const { view } of this.panes.values()) {
+      this.arrange(view)
+      if (this.spheres.object.visible) Object.assign(out, this.spheres.counts())
+      out.quads ||= this.quads.object.visible
+      out.model ||= this.model.visible
+    }
+    return out
   }
 
   /** The edges of the triangles of the model: made when they are first shown. */
@@ -340,43 +403,34 @@ export class Viewport {
   }
 
   setView(view: ViewSettings): void {
-    const { original, fluid, rebuilt } = view
-    this.view = {
-      ...view, source: original && view.source, sourceEdges: original && view.sourceEdges,
-      spheres: fluid && view.spheres, squares: fluid && view.squares, anchors: fluid && view.anchors,
-      links: fluid && view.links,
-      quads: rebuilt && view.quads, edges: rebuilt && view.edges,
-    }
+    this.view = { ...view }
     this.quads.setSmooth(view.smooth)
-    this.show()
+    this.requestRender()
   }
 
-  /** Shows and hides the layers. */
-  private show(): void {
-    const { view } = this
-    const quads = this.hasQuads && (view.quads || view.edges)
-    // The fluid makes way for the mesh that was rebuilt from it, unless it is asked to stay.
-    const fluid = this.fluid !== null && (view.spheres || view.squares || view.anchors || view.links)
-      && (!quads || view.fluidOnMesh || this.brushing)
-    // Baked, the mesh has all that the original has: that one would only come through it.
-    const baked = quads && view.quads && this.baked.shows
-    // Loops that are adjusted are seen on the model, whatever has been made of it since.
-    this.model.visible = this.source !== null && ((view.source && !baked) || this.adjusting)
-    this.loops.object.visible = this.loops.some && this.source !== null && (this.adjusting || (view.original && view.loops && !quads))
-    this.loops.setHandles(this.adjusting, this.renderer.getPixelRatio())
+  /** Shows what belongs to a view, and hides the rest. */
+  private arrange(name: string): void {
+    const { view } = this, base = name === 'base', fluid = name === 'fluid', loaded = this.source !== null
+    const mesh = this.hasQuads && (name === 'mesh' || (name === 'baked' && this.baked.any)), baked = mesh && name === 'baked' && this.baked.shows
+    const behind = mesh && name === 'mesh' && view.meshBase
+    this.model.visible = loaded && ((base && (view.source || this.adjusting)) || (fluid && view.fluidBase) || behind)
     if (this.model.visible) this.shadeModel()
-    this.modelEdges.visible = this.source !== null && view.sourceEdges
+    this.modelEdges.visible = loaded && base && view.sourceEdges
     if (this.modelEdges.visible) this.makeModelEdges()
     this.modelEdges.material.color.set(view.source ? MODEL_EDGE.on : MODEL_EDGE.bare)
-    this.quads.object.visible = quads && !this.adjusting
-    this.baked.object.visible = baked && !this.adjusting
-    this.quads.show(view.quads && !baked, view.edges && (!baked || view.bakedEdges), !view.quads && !view.source)
-    this.spheres.object.visible = fluid && !this.adjusting
+    this.middle.visible = base && this.asked
+    this.loops.object.visible = this.loops.some && loaded && ((base && (view.loops || this.adjusting)) || (fluid && view.loops))
+    this.loops.setHandles(base && this.adjusting, this.renderer.getPixelRatio())
+    const faces = mesh && (name === 'baked' ? !baked : view.quads), edges = mesh && (name === 'baked' ? view.bakedEdges : view.edges)
+    this.quads.object.visible = faces || edges
+    this.quads.show(faces, edges, !faces && !behind && !baked)
+    this.baked.object.visible = baked
+    this.spheres.object.visible = fluid && this.fluid !== null
     this.spheres.show(view.spheres, view.squares, view.anchors, view.links)
-    this.meshNearer.value = quads ? QUADS_NEARER * this.meshSide : 0
-    this.modelNearer.value = quads && view.quads ? -MODEL_FURTHER * this.meshSide : 0
-    this.fluidNearer.value = FLUID_NEARER * this.fluidSide + (quads ? this.meshNearer.value : 0)
-    this.requestRender()
+    this.ring.object.visible = fluid && this.ringed
+    this.meshNearer.value = behind ? QUADS_NEARER * this.meshSide : 0
+    this.modelNearer.value = behind && view.quads ? -MODEL_FURTHER * this.meshSide : 0
+    this.fluidNearer.value = FLUID_NEARER * this.fluidSide
   }
 
   requestRender(): void {
@@ -394,16 +448,26 @@ export class Viewport {
       const { diagonal } = this.source
       this.camera.near = Math.max(distance - diagonal * 1.5, diagonal * 0.002)
       this.camera.far = distance + diagonal * 1.5
-      this.camera.updateProjectionMatrix()
     }
-    this.renderer.render(this.scene, this.camera)
+    const width = Math.max(1, this.host.clientWidth), height = Math.max(1, this.host.clientHeight), { renderer } = this
+    renderer.setScissorTest(true)
+    for (const { view, x, y, w, h } of this.panes.values()) {
+      // From the bottom up, as WebGL counts; whole pixels, so that no line is left between two panes.
+      const left = Math.round(x * width), right = Math.round((x + w) * width), top = Math.round(y * height), bottom = Math.round((y + h) * height)
+      if (right <= left || bottom <= top) continue
+      renderer.setViewport(left, height - bottom, right - left, bottom - top)
+      renderer.setScissor(left, height - bottom, right - left, bottom - top)
+      this.camera.aspect = (right - left) / (bottom - top)
+      this.camera.updateProjectionMatrix()
+      this.arrange(view)
+      this.spheres.setPane(h)
+      renderer.render(this.scene, this.camera)
+    }
   }
 
   private resize(): void {
     const width = Math.max(1, this.host.clientWidth), height = Math.max(1, this.host.clientHeight)
     this.renderer.setSize(width, height)
-    this.camera.aspect = width / height
-    this.camera.updateProjectionMatrix()
     if (this.frameRequest) cancelAnimationFrame(this.frameRequest)
     this.frameRequest = 0
     this.render()                                  // at once: resizing has emptied the canvas
@@ -412,7 +476,7 @@ export class Viewport {
   dispose(): void {
     cancelAnimationFrame(this.frameRequest)
     this.observer.disconnect()
-    this.controls.dispose()
+    for (const { controls, pad } of this.panes.values()) { controls.dispose(); pad.remove() }
     this.model.geometry.dispose()
     this.plain.dispose()
     disposeCoat(this.coated)

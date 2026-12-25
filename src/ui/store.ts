@@ -15,6 +15,8 @@ import { loadModelFiles } from './io/loadFile'
 import type { LoadedModel } from './io/loadFile'
 import { addPictures as placePictures, isPicture } from './io/paint'
 import type { PaintPlan } from './io/paint'
+import { GRID, dividersOf, docked, panesOf, readLayout, shared, without } from './viewport/layout'
+import type { Layout, ViewName, Zone } from './viewport/layout'
 import { showsPaint } from './viewport/painted'
 import type { Coat } from './viewport/painted'
 import { mergeParams, parseParams } from './params'
@@ -26,7 +28,7 @@ export type Look = 'plain' | 'all' | MapKind
 export const RUN_DELAY = 250   // ms of quiet after a change of the settings before the engine runs again
 /** ms of quiet after a brush stroke before a mesh that was rebuilt is rebuilt again from the fluid as it is now. */
 export const REBUILD_DELAY = 350
-const PARAMS_KEY = 'fpcr.params', VIEW_KEY = 'fpcr.spheres.view', AUTO_KEY = 'fpcr.autoRun', BRUSH_KEY = 'fpcr.brush', BAKE_KEY = 'fpcr.bake'
+const PARAMS_KEY = 'fpcr.params', VIEW_KEY = 'fpcr.spheres.view', AUTO_KEY = 'fpcr.autoRun', BRUSH_KEY = 'fpcr.brush', BAKE_KEY = 'fpcr.bake', LAYOUT_KEY = 'fpcr.layout'
 
 function storedBake(): BakeSettings {
   const settings: BakeSettings = { ...DEFAULT_BAKE }
@@ -144,10 +146,10 @@ export const useAppStore = defineStore('app', () => {
 
   const face = ref<'unasked' | 'looking' | 'found' | 'none'>('unasked')
   const loops = shallowRef<FaceLoop[]>([])
-  const loopParts = reactive<Record<FacePart, boolean>>({ eyes: true, mouth: true, nose: true })
+  const loopParts = reactive<Record<FacePart, boolean>>({ eyes: true, mouth: true, nose: true, ears: true })
   /** The points of the loops can be dragged in the viewport. */
   const adjusting = ref(false)
-  const loopsUsed = computed(() => (['eyes', 'mouth', 'nose'] as const).flatMap(part => (loopParts[part] ? loops.value.filter(l => l.part === part) : [])))
+  const loopsUsed = computed(() => (['eyes', 'mouth', 'nose', 'ears'] as const).flatMap(part => (loopParts[part] ? loops.value.filter(l => l.part === part) : [])))
   const sendLoops = (): void => {
     const lines: Loop[] = loopsUsed.value.map(({ name, points }) => ({ name, closed: true, points: Float32Array.from(curve(points).flat()) }))
     client.setLoops(lines).catch(() => undefined)
@@ -540,29 +542,31 @@ export type AppStore = ReturnType<typeof useAppStore>
 
 /** How things are shown. None of it reaches the engine. */
 export interface ViewSettings {
-  original: boolean          // off: nothing of the model is drawn, whatever those below say
-  source: boolean            // its faces
+  // Base
+  source: boolean            // the faces of the model
   sourcePaint: boolean       // the faces with their textures and colours, if there are any
   sourceEdges: boolean       // the edges of its triangles
   sourceSmooth: boolean      // shaded smooth, except across hard edges; else flat
-  loops: boolean             // the loops around the eyes, the nose and the mouth of a face, until there is a mesh
-  fluid: boolean             // off: nothing of the fluid is drawn, whatever those below say
+  loops: boolean             // the loops of a face, also under the fluid
+  // Fluid
   spheres: boolean           // the spheres
   squares: boolean           // the square that each sphere holds
   anchors: boolean           // the four anchors of each sphere: the corners of its square
   links: boolean             // what each sphere is connected to, and which spheres have a side with nothing on it
-  fluidOnMesh: boolean       // the fluid also once the mesh is rebuilt; else it makes way for the mesh
-  rebuilt: boolean           // off: nothing of the rebuilt mesh is drawn
+  fluidBase: boolean         // the model under the fluid
+  // Retopologized
   quads: boolean             // the faces of its quads
   edges: boolean             // their edges
   smooth: boolean            // shaded smooth, except across hard edges; else flat
+  meshBase: boolean          // the model behind the mesh
+  // Baked
   bakedEdges: boolean        // the edges of the quads also over the baked maps
 }
 
 export const DEFAULT_VIEW: Readonly<ViewSettings> = {
-  original: true, source: true, sourcePaint: true, sourceEdges: false, sourceSmooth: false, loops: true,
-  fluid: true, spheres: true, squares: true, anchors: true, links: true, fluidOnMesh: false,
-  rebuilt: true, quads: true, edges: true, smooth: false, bakedEdges: false,
+  source: true, sourcePaint: true, sourceEdges: false, sourceSmooth: false, loops: true,
+  spheres: true, squares: true, anchors: true, links: true, fluidBase: true,
+  quads: true, edges: true, smooth: false, meshBase: false, bakedEdges: false,
 }
 
 export const useViewStore = defineStore('view', () => {
@@ -576,7 +580,28 @@ export const useViewStore = defineStore('view', () => {
     }
   } catch { /* damaged storage: the defaults */ }
   watch(settings, value => writeStorage(VIEW_KEY, JSON.stringify(value)))
-  return { settings }
+
+  // ---- Which views are shown, and where
+  const layout = shallowRef<Layout>({ view: 'base' })
+  try { layout.value = readLayout(JSON.parse(readStorage(LAYOUT_KEY) ?? 'null')) ?? layout.value } catch { /* damaged storage: one view */ }
+  watch(layout, value => writeStorage(LAYOUT_KEY, JSON.stringify(value)))
+  const panes = computed(() => panesOf(layout.value)), dividers = computed(() => dividersOf(layout.value))
+  let last: ViewName = 'base'            // the one that was shown alone before all four were
+  const shows = (view: ViewName): boolean => panes.value.some(p => p.view === view)
+  const open = (view: ViewName): void => { layout.value = { view } }
+  /** Shows a view that something has just been made for: where one view is shown at a time it takes its place. */
+  const follow = (view: ViewName): void => { if (panes.value.length === 1) open(view) }
+  /** Makes sure that a view is seen, as one that is worked on has to be. */
+  const need = (view: ViewName): void => { if (!shows(view)) layout.value = docked(layout.value, view, panes.value[0].view, 'middle') }
+  function toggleAll(): void {
+    if (panes.value.length === 4) { open(last); return }
+    last = panes.value[0].view
+    layout.value = GRID
+  }
+  const dock = (view: ViewName, target: ViewName, zone: Zone): void => { layout.value = docked(layout.value, view, target, zone) }
+  const close = (view: ViewName): void => { layout.value = without(layout.value, view) ?? layout.value }
+  const setShare = (path: string, share: number): void => { layout.value = shared(layout.value, path, share) }
+  return { settings, panes, dividers, shows, open, follow, need, toggleAll, dock, close, setShare }
 })
 
 /** What the pointer does in the viewport: moves the camera, or is one of the brushes. */

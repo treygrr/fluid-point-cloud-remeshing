@@ -9,6 +9,10 @@ import { BRUSH_SIZE, BRUSH_STRENGTH, useAppStore, useBrushStore, useViewStore } 
 import type { Tool } from '../store'
 import { attachBrush } from './brushInput'
 import { attachLoops } from './loopInput'
+import { stage } from './dock'
+import { VIEWS } from './layout'
+import PaneFrames from './PaneFrames.vue'
+import ViewTabs from './ViewTabs.vue'
 import { Viewport } from './Viewport'
 
 const store = useAppStore()
@@ -41,7 +45,9 @@ function onKey(event: KeyboardEvent): void {
   if (key === '[') brush.resize(-1)
   else if (key === ']') brush.resize(1)
   if (event.repeat) return
-  if (key === 'home' || key === '.') viewport.value?.frame()
+  if (key >= '1' && key <= '4') view.open(VIEWS[Number(key) - 1].view)
+  else if (key === '5') view.toggleAll()
+  else if (key === 'home' || key === '.') viewport.value?.frame()
   else if (key === 'escape') brush.tool = 'orbit'
   else if (key === 'g' && store.canBrush) brush.tool = 'move'
   else if (key === 'r' && store.canBrush) brush.tool = 'relax'
@@ -50,7 +56,14 @@ function onKey(event: KeyboardEvent): void {
 let detachBrush: (() => void) | undefined, detachLoops: (() => void) | undefined
 /** A brush is chosen and there is a fluid to use it on. */
 const brushing = computed(() => brush.tool !== 'orbit' && store.canBrush)
-watch(brushing, on => viewport.value?.setBrushing(on))
+watch(brushing, on => { if (on) view.need('fluid') })
+
+// Where one view is shown at a time, it is the one that something was made for last.
+watch(() => store.sourceMesh, () => view.follow('base'))
+watch(() => store.status, status => { if (status === 'running') view.follow('fluid') })
+watch(() => store.mesh, (mesh, before) => { if (mesh && !before && !brushing.value) view.follow('mesh') })
+watch(() => store.baked, baked => { if (baked) view.follow('baked'); else if (store.mesh && view.shows('baked')) view.follow('mesh') })
+watch(() => store.asking || store.adjusting, on => { if (on) view.need('base') })
 
 watch(() => store.sourceMesh, () => viewport.value?.setSource(store.sourceMesh, store.source, store.coat))
 watch(() => store.coat, () => viewport.value?.setCoat(store.coat))
@@ -61,6 +74,7 @@ watch(() => store.look, () => viewport.value?.setLook(store.look))
 const middle = computed(() => (store.asking ? store.plane : null))
 watch(middle, plane => viewport.value?.setMiddle(plane), { flush: 'post' })
 watch([() => store.loopsUsed, () => store.adjusting], () => viewport.value?.setLoops(store.loopsUsed, store.adjusting))
+watch(() => view.panes, panes => viewport.value?.setPanes(panes))
 watch(view.settings, () => viewport.value?.setView(view.settings))
 
 onMounted(() => {
@@ -74,12 +88,12 @@ onMounted(() => {
   window.addEventListener('keydown', onKey)
   const vp = viewport.value
   vp.setView(view.settings)
+  vp.setPanes(view.panes)
   vp.setSource(store.sourceMesh, store.source, store.coat)
   vp.setFluid(store.fluid)
   vp.setMesh(store.mesh)
   vp.setBaked(store.baked)
   vp.setLook(store.look)
-  vp.setBrushing(brushing.value)
   vp.setMiddle(middle.value)
   vp.setLoops(store.loopsUsed, store.adjusting)
   detachLoops = attachLoops(host.value, vp, store)
@@ -166,8 +180,11 @@ defineExpose({ viewport })
       </button>
     </div>
 
-    <div class="stage">
+    <ViewTabs />
+
+    <div ref="stage" class="stage">
       <div ref="host" class="host" data-role="viewport" />
+      <PaneFrames v-if="!failure" />
       <p v-if="failure" class="empty">{{ failure }}</p>
       <p v-else-if="!store.source && !busy" class="empty">
         <b>Drop a model here</b>OBJ, STL, PLY, GLB, GLTF or FBX. Or choose one under Samples.
@@ -194,7 +211,7 @@ defineExpose({ viewport })
 </template>
 
 <style scoped>
-.pane { display: grid; grid-template-rows: auto minmax(0, 1fr) 24px; min-width: 0; min-height: 0; }
+.pane { display: grid; grid-template-rows: auto auto minmax(0, 1fr) 24px; min-width: 0; min-height: 0; }
 .options { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-height: 31px; padding: 3px 10px;
   background: var(--panel); border-bottom: 1px solid var(--line); }
 .gap { flex: 1; }
