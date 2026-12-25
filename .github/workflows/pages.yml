@@ -1,9 +1,9 @@
 name: pages
 
-# Every push to `fluid-spheres` is tested, built and put on GitHub Pages.
+# Every push to `main` is tested, built and put on GitHub Pages.
 on:
   push:
-    branches: [fluid-spheres]
+    branches: [main]
   workflow_dispatch:
 
 permissions:

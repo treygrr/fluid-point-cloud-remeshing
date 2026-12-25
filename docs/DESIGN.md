@@ -1,6 +1,6 @@
 # Fluid spheres: the method
 
-This branch (`fluid-spheres`) is the app stripped back to one thing: import a model, simulate a fluid on it at a lower
+This is the app stripped back to one thing: import a model, simulate a fluid on it at a lower
 vertex density, and rebuild the model from the fluid as a mesh of quads. The paint brushes, seams, point edit and
 the incremental run of the branch `symmetric-cloud-and-point-squares` are not here, and neither is the long design
 document of that method: it is in that branch.
